@@ -2,13 +2,14 @@
 """Generacion y validacion de una teselacion poliedrica 3D para FEM.
 
 El flujo usa Neper para construir y regularizar la teselacion dentro de un
-cuboide. A partir de una misma geometria genera dos mallas alternativas:
+cuboide. Puede validar solo esa geometria o generar dos mallas alternativas:
 
 1. Neper ``-M`` (reglas de mallado y multimeshing de Neper).
 2. Gmsh sobre cada volumen del ``.geo``, conservando una unica triangulacion
    superficial conformante para todas las interfaces.
 
-No se asignan fases ni propiedades de material. Cada celda conserva un grupo
+No se asignan fases ni propiedades de material. Es posible reservar celdas con
+volumenes especiales para futuras inclusiones y cada celda conserva un grupo
 fisico independiente para permitir el posprocesamiento posterior.
 """
 
@@ -20,6 +21,7 @@ import json
 import math
 import os
 import platform
+import random
 import re
 import shlex
 import shutil
@@ -30,7 +32,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import DefaultDict, Dict, List, Sequence, Set, Tuple
 
-import gmsh as gmsh_api
 import meshio
 import numpy as np
 
@@ -45,6 +46,278 @@ TETRA_NODE_COUNT = {4: 4, 11: 10}  # Tipos Gmsh: tetra lineal/cuadratico.
 
 class PipelineError(RuntimeError):
     """Error controlado del flujo geometrico o de mallado."""
+
+
+@dataclass(frozen=True)
+class InclusionPlan:
+    """Objetivos reproducibles para una poblacion especial de celdas."""
+
+    requested: Dict[str, object]
+    input_categories: Tuple[str, str]
+    count: int
+    cell_fraction: float
+    volume_fraction: float
+    volume_fraction_reference: float
+    total_volume: float
+    cell_volume: float
+    equivalent_diameter: float
+    matrix_cell_volume: float
+    inclusion_cell_ids: Tuple[int, ...]
+    matrix_cell_ids: Tuple[int, ...]
+    target_volumes: Tuple[float, ...]
+    volume_fraction_tolerance: float
+    rounding: Dict[str, object] | None
+
+
+def equivalent_diameter_to_volume(diameter: float) -> float:
+    """Convierte un diametro esferico equivalente en volumen."""
+
+    if diameter <= 0.0:
+        raise ValueError("El diametro equivalente debe ser positivo")
+    return math.pi * diameter**3 / 6.0
+
+
+def volume_to_equivalent_diameter(volume: float) -> float:
+    """Convierte un volumen en el diametro de una esfera equivalente."""
+
+    if volume <= 0.0:
+        raise ValueError("El volumen debe ser positivo")
+    return (6.0 * volume / math.pi) ** (1.0 / 3.0)
+
+
+def _nearest_integer(value: float) -> int:
+    """Redondea mitades hacia arriba; los conteos siempre son positivos."""
+
+    return int(math.floor(value + 0.5))
+
+
+def select_inclusion_cell_ids(
+    cells: int, count: int, seed: int
+) -> Tuple[int, ...]:
+    """Selecciona IDs de forma determinista sin depender del orden de Neper."""
+
+    if not 1 <= count < cells:
+        raise ValueError("Debe quedar al menos una celda de cada poblacion")
+    return tuple(sorted(random.Random(seed).sample(range(1, cells + 1), count)))
+
+
+def resolve_inclusion_plan(
+    *,
+    cells: int,
+    dimensions: Tuple[float, float, float],
+    seed: int,
+    inclusion_count: int | None = None,
+    inclusion_cell_fraction: float | None = None,
+    inclusion_volume_fraction: float | None = None,
+    inclusion_cell_volume: float | None = None,
+    inclusion_equivalent_diameter: float | None = None,
+    volume_fraction_tolerance: float = 0.01,
+) -> InclusionPlan | None:
+    """Resuelve dos categorias independientes de datos de inclusion.
+
+    Las categorias son cantidad, fraccion volumetrica y tamano individual. Si
+    se proporciona cualquier opcion deben aparecer exactamente dos categorias.
+    """
+
+    requested_values: Dict[str, object] = {
+        "inclusion_count": inclusion_count,
+        "inclusion_cell_fraction": inclusion_cell_fraction,
+        "inclusion_volume_fraction": inclusion_volume_fraction,
+        "inclusion_cell_volume": inclusion_cell_volume,
+        "inclusion_equivalent_diameter": inclusion_equivalent_diameter,
+    }
+    if all(value is None for value in requested_values.values()):
+        return None
+
+    if cells < 2:
+        raise PipelineError(
+            "Las inclusiones requieren al menos una celda de inclusion y una de matriz"
+        )
+    if not 0.0 < volume_fraction_tolerance < 1.0:
+        raise PipelineError(
+            "--inclusion-volume-fraction-tolerance debe pertenecer a (0, 1)"
+        )
+    if inclusion_count is not None and inclusion_cell_fraction is not None:
+        raise PipelineError(
+            "Use solo una forma de cantidad: --inclusion-count o "
+            "--inclusion-cell-fraction"
+        )
+    if (
+        inclusion_cell_volume is not None
+        and inclusion_equivalent_diameter is not None
+    ):
+        raise PipelineError(
+            "Use solo una forma de tamano: --inclusion-cell-volume o "
+            "--inclusion-equivalent-diameter"
+        )
+    if inclusion_count is not None and not 1 <= inclusion_count < cells:
+        raise PipelineError(
+            "--inclusion-count debe dejar al menos una inclusion y una celda de matriz"
+        )
+    for option, value in (
+        ("--inclusion-cell-fraction", inclusion_cell_fraction),
+        ("--inclusion-volume-fraction", inclusion_volume_fraction),
+    ):
+        if value is not None and not 0.0 < value < 1.0:
+            raise PipelineError(f"{option} debe pertenecer estrictamente a (0, 1)")
+    for option, value in (
+        ("--inclusion-cell-volume", inclusion_cell_volume),
+        ("--inclusion-equivalent-diameter", inclusion_equivalent_diameter),
+    ):
+        if value is not None and value <= 0.0:
+            raise PipelineError(f"{option} debe ser positivo")
+
+    category_values = {
+        "count": inclusion_count is not None or inclusion_cell_fraction is not None,
+        "volume_fraction": inclusion_volume_fraction is not None,
+        "individual_size": (
+            inclusion_cell_volume is not None
+            or inclusion_equivalent_diameter is not None
+        ),
+    }
+    input_categories = tuple(
+        name for name, supplied in category_values.items() if supplied
+    )
+    if len(input_categories) != 2:
+        raise PipelineError(
+            "La configuracion de inclusiones necesita exactamente dos categorias: "
+            "cantidad, fraccion volumetrica total o tamano individual"
+        )
+
+    domain_volume = math.prod(dimensions)
+    if domain_volume <= 0.0:
+        raise PipelineError("El volumen del dominio debe ser positivo")
+
+    rounding: Dict[str, object] | None = None
+    count: int | None = inclusion_count
+    if inclusion_cell_fraction is not None:
+        raw_count = inclusion_cell_fraction * cells
+        count = _nearest_integer(raw_count)
+        rounding = {
+            "reason": "inclusion_cell_fraction",
+            "unrounded_count": raw_count,
+            "lower_count": math.floor(raw_count),
+            "upper_count": math.ceil(raw_count),
+            "selected_count": count,
+            "requested_cell_fraction": inclusion_cell_fraction,
+            "selected_cell_fraction": count / cells,
+            "cell_fraction_absolute_error": abs(
+                count / cells - inclusion_cell_fraction
+            ),
+        }
+        if not 1 <= count < cells:
+            raise PipelineError(
+                "--inclusion-cell-fraction redondea a una cantidad que no deja "
+                "al menos una celda en cada poblacion"
+            )
+
+    cell_volume: float | None = inclusion_cell_volume
+    if inclusion_equivalent_diameter is not None:
+        cell_volume = equivalent_diameter_to_volume(inclusion_equivalent_diameter)
+
+    volume_fraction: float | None = inclusion_volume_fraction
+    if count is not None and volume_fraction is not None:
+        total_volume = volume_fraction * domain_volume
+        cell_volume = total_volume / count
+    elif count is not None and cell_volume is not None:
+        total_volume = count * cell_volume
+        volume_fraction = total_volume / domain_volume
+    elif volume_fraction is not None and cell_volume is not None:
+        requested_total_volume = volume_fraction * domain_volume
+        raw_count = requested_total_volume / cell_volume
+        lower_count = math.floor(raw_count)
+        upper_count = math.ceil(raw_count)
+        count = _nearest_integer(raw_count)
+
+        def rounding_candidate(candidate_count: int) -> Dict[str, object]:
+            candidate_fraction = candidate_count * cell_volume / domain_volume
+            return {
+                "count": candidate_count,
+                "volume_fraction": candidate_fraction,
+                "absolute_error": abs(candidate_fraction - volume_fraction),
+                "feasible": 1 <= candidate_count < cells,
+            }
+
+        lower = rounding_candidate(lower_count)
+        upper = rounding_candidate(upper_count)
+        selected = rounding_candidate(count)
+        rounding = {
+            "reason": "volume_fraction_and_individual_size",
+            "unrounded_count": raw_count,
+            "lower": lower,
+            "upper": upper,
+            "selected": selected,
+            "tolerance": volume_fraction_tolerance,
+        }
+        if (
+            not bool(selected["feasible"])
+            or float(selected["absolute_error"]) > volume_fraction_tolerance + 1e-12
+        ):
+            raise PipelineError(
+                "El numero entero de inclusiones mas cercano no cumple la tolerancia "
+                f"{volume_fraction_tolerance:.6g}. Inferior: n={lower_count}, "
+                f"fraccion={float(lower['volume_fraction']):.12g}, "
+                f"desviacion={float(lower['absolute_error']):.12g}; superior: "
+                f"n={upper_count}, fraccion={float(upper['volume_fraction']):.12g}, "
+                f"desviacion={float(upper['absolute_error']):.12g}."
+            )
+        total_volume = count * cell_volume
+        volume_fraction = total_volume / domain_volume
+    else:  # Proteccion adicional ante cambios futuros en las categorias.
+        raise PipelineError("No se pudo resolver la configuracion de inclusiones")
+
+    assert (
+        count is not None
+        and cell_volume is not None
+        and volume_fraction is not None
+    )
+    total_volume = count * cell_volume
+    if not 0.0 < total_volume < domain_volume:
+        raise PipelineError(
+            "El volumen total de inclusiones debe ser positivo y menor al dominio"
+        )
+    matrix_count = cells - count
+    matrix_cell_volume = (domain_volume - total_volume) / matrix_count
+    if matrix_cell_volume <= 0.0:
+        raise PipelineError(
+            "El volumen restante no puede repartirse entre las celdas de matriz"
+        )
+
+    inclusion_ids = select_inclusion_cell_ids(cells, count, seed)
+    inclusion_id_set = set(inclusion_ids)
+    matrix_ids = tuple(
+        cell_id for cell_id in range(1, cells + 1) if cell_id not in inclusion_id_set
+    )
+    target_volumes = tuple(
+        cell_volume if cell_id in inclusion_id_set else matrix_cell_volume
+        for cell_id in range(1, cells + 1)
+    )
+    if abs(math.fsum(target_volumes) - domain_volume) > domain_volume * 1e-12:
+        raise PipelineError("Los objetivos por celda no suman el volumen del dominio")
+
+    return InclusionPlan(
+        requested={
+            key: value for key, value in requested_values.items() if value is not None
+        },
+        input_categories=(input_categories[0], input_categories[1]),
+        count=count,
+        cell_fraction=count / cells,
+        volume_fraction=volume_fraction,
+        volume_fraction_reference=(
+            inclusion_volume_fraction
+            if inclusion_volume_fraction is not None
+            else volume_fraction
+        ),
+        total_volume=total_volume,
+        cell_volume=cell_volume,
+        equivalent_diameter=volume_to_equivalent_diameter(cell_volume),
+        matrix_cell_volume=matrix_cell_volume,
+        inclusion_cell_ids=inclusion_ids,
+        matrix_cell_ids=matrix_ids,
+        target_volumes=target_volumes,
+        volume_fraction_tolerance=volume_fraction_tolerance,
+        rounding=rounding,
+    )
 
 
 @dataclass
@@ -371,6 +644,43 @@ def tessellation_3d_irregularity_report(
 # -----------------------------------------------------------------------------
 
 
+def write_inclusion_targets(plan: InclusionPlan, outdir: Path) -> Path:
+    """Escribe un volumen objetivo por linea; la linea coincide con el ID."""
+
+    target_file = outdir / "inclusion_cell_targets.txt"
+    target_file.write_text(
+        "".join(f"{volume:.17g}\n" for volume in plan.target_volumes),
+        encoding="utf-8",
+    )
+    return target_file
+
+
+def inclusion_plan_configuration(plan: InclusionPlan) -> Dict[str, object]:
+    """Representacion JSON de los datos solicitados y derivados."""
+
+    return {
+        "requested": plan.requested,
+        "input_categories": list(plan.input_categories),
+        "derived": {
+            "inclusion_count": plan.count,
+            "matrix_count": len(plan.matrix_cell_ids),
+            "inclusion_cell_fraction": plan.cell_fraction,
+            "inclusion_volume_fraction_target": plan.volume_fraction,
+            "inclusion_volume_fraction_reference": (
+                plan.volume_fraction_reference
+            ),
+            "inclusion_total_volume_target": plan.total_volume,
+            "inclusion_cell_volume_target": plan.cell_volume,
+            "inclusion_equivalent_diameter_target": plan.equivalent_diameter,
+            "matrix_cell_volume_target": plan.matrix_cell_volume,
+        },
+        "inclusion_cell_ids": list(plan.inclusion_cell_ids),
+        "matrix_cell_ids": list(plan.matrix_cell_ids),
+        "rounding": plan.rounding,
+        "target_file": "inclusion_cell_targets.txt",
+    }
+
+
 def generate_tessellation(
     neper: Path,
     outdir: Path,
@@ -383,6 +693,7 @@ def generate_tessellation(
     min_faces: int = 5,
     max_faces: int = 10,
     max_volume_difference: float = 0.05,
+    inclusion_plan: InclusionPlan | None = None,
 ) -> Tuple[Path, Path, Path]:
     """Genera archivos TESS, GEO y estadisticas de celdas."""
 
@@ -401,6 +712,13 @@ def generate_tessellation(
             min_faces=min_faces,
             max_faces=max_faces,
             max_volume_difference=max_volume_difference,
+            inclusion_plan=inclusion_plan,
+        )
+
+    if inclusion_plan is not None:
+        raise PipelineError(
+            "Las inclusiones requieren --morphology irregular para optimizar "
+            "objetivos Laguerre por celda"
         )
 
     # Se desactiva el archivo de configuracion del usuario para que una misma
@@ -448,6 +766,7 @@ def generate_irregular_tessellation(
     min_faces: int,
     max_faces: int,
     max_volume_difference: float,
+    inclusion_plan: InclusionPlan | None = None,
 ) -> Tuple[Path, Path, Path]:
     """Busca una teselacion Laguerre genuinamente tridimensional.
 
@@ -463,6 +782,11 @@ def generate_irregular_tessellation(
 
     domain = "cube(" + ",".join(f"{value:.12g}" for value in dimensions) + ")"
     half_interval = max_volume_difference / 2.0
+    inclusion_targets = (
+        write_inclusion_targets(inclusion_plan, outdir)
+        if inclusion_plan is not None
+        else None
+    )
     attempts: List[Dict[str, object]] = []
     admissible: List[Dict[str, object]] = []
 
@@ -496,13 +820,32 @@ def generate_irregular_tessellation(
             enforce_face_limits=face_mode == "range",
             write_report=False,
             raise_on_invalid=False,
+            inclusion_plan=inclusion_plan,
         )
+        population_volumes = report.get("volume_populations")
+        if population_volumes:
+            inclusion_relative_difference = population_volumes["inclusions"][
+                "relative_difference"
+            ]
+            matrix_relative_difference = population_volumes["matrix"][
+                "relative_difference"
+            ]
+            volume_relative_difference = max(
+                inclusion_relative_difference, matrix_relative_difference
+            )
+        else:
+            inclusion_relative_difference = None
+            matrix_relative_difference = None
+            volume_relative_difference = report["cell_volume"][
+                "relative_difference"
+            ]
         attempt = {
             "base": base,
             "seed": candidate_seed,
             "kind": kind,
             "parameters": parameters,
             "admissible": report["valid"],
+            "generation_succeeded": True,
             "faces_within_requested_range": report["observations"][
                 "faces_within_requested_limits"
             ],
@@ -510,9 +853,14 @@ def generate_irregular_tessellation(
             "faces_min": report["faces_per_cell"]["min"],
             "faces_max": report["faces_per_cell"]["max"],
             "faces_mean": report["faces_per_cell"]["mean"],
-            "volume_relative_difference": report["cell_volume"][
-                "relative_difference"
-            ],
+            "volume_relative_difference": volume_relative_difference,
+            "inclusion_volume_relative_difference": (
+                inclusion_relative_difference
+            ),
+            "matrix_volume_relative_difference": matrix_relative_difference,
+            "inclusion_volume_fraction": report.get(
+                "inclusion_volume_fraction"
+            ),
             "sphericity_standard_deviation": report["sphericity"][
                 "standard_deviation"
             ],
@@ -528,6 +876,39 @@ def generate_irregular_tessellation(
         if report["valid"]:
             admissible.append(candidate)
         return candidate
+
+    def record_generation_failure(
+        base: str,
+        candidate_seed: int,
+        kind: str,
+        parameters: Dict[str, object],
+        error: PipelineError,
+    ) -> None:
+        """Conserva el fallo de una semilla sin cancelar toda la busqueda."""
+
+        attempts.append({
+            "base": base,
+            "seed": candidate_seed,
+            "kind": kind,
+            "parameters": parameters,
+            "admissible": False,
+            "generation_succeeded": False,
+            "error": str(error),
+            "faces_within_requested_range": None,
+            "every_cell_is_3d_irregular": None,
+            "faces_min": None,
+            "faces_max": None,
+            "faces_mean": None,
+            "volume_relative_difference": None,
+            "inclusion_volume_relative_difference": None,
+            "matrix_volume_relative_difference": None,
+            "inclusion_volume_fraction": None,
+            "sphericity_standard_deviation": None,
+        })
+        print(
+            f"  Candidato {base} descartado porque Neper no pudo generarlo; "
+            "la busqueda continua."
+        )
 
     raw_candidates: List[Dict[str, object]] = []
     for index in range(4):
@@ -545,7 +926,14 @@ def generate_irregular_tessellation(
             "-domain",
             domain,
             "-morpho",
-            f"size:interval({1.0 - half_interval:.12g},{1.0 + half_interval:.12g})",
+            (
+                f"size:file({inclusion_targets.name})"
+                if inclusion_targets is not None
+                else (
+                    "size:interval("
+                    f"{1.0 - half_interval:.12g},{1.0 + half_interval:.12g})"
+                )
+            ),
             "-morphooptidof",
             "x,y,z,w",
             "-morphooptiobjective",
@@ -563,10 +951,15 @@ def generate_irregular_tessellation(
             "-o",
             base,
         ]
-        run_command(command, outdir, outdir / f"{base}.log")
-        raw_candidates.append(
-            inspect_candidate(base, candidate_seed, "laguerre_3d", {})
-        )
+        try:
+            run_command(command, outdir, outdir / f"{base}.log")
+            raw_candidates.append(
+                inspect_candidate(base, candidate_seed, "laguerre_3d", {})
+            )
+        except PipelineError as exc:
+            record_generation_failure(
+                base, candidate_seed, "laguerre_3d", {}, exc
+            )
 
     # Estas variantes eliminan caras pequenas con diferentes intensidades. La
     # busqueda no acepta ninguna que rompa el volumen o vuelva regular una celda.
@@ -607,13 +1000,27 @@ def generate_irregular_tessellation(
                     "-o",
                     base,
                 ]
-                run_command(command, outdir, outdir / f"{base}.log")
-                inspect_candidate(
-                    base,
-                    int(raw["attempt"]["seed"]),
-                    "laguerre_3d_regularized",
-                    {"rsel": selection_ratio, "fmax": maximum_iterations},
-                )
+                parameters = {
+                    "rsel": selection_ratio,
+                    "fmax": maximum_iterations,
+                }
+                candidate_seed = int(raw["attempt"]["seed"])
+                try:
+                    run_command(command, outdir, outdir / f"{base}.log")
+                    inspect_candidate(
+                        base,
+                        candidate_seed,
+                        "laguerre_3d_regularized",
+                        parameters,
+                    )
+                except PipelineError as exc:
+                    record_generation_failure(
+                        base,
+                        candidate_seed,
+                        "laguerre_3d_regularized",
+                        parameters,
+                        exc,
+                    )
 
     search_report = {
         "face_mode": face_mode,
@@ -623,6 +1030,11 @@ def generate_irregular_tessellation(
         ),
         "volume_constraint_enforced": True,
         "requested_max_volume_difference": max_volume_difference,
+        "inclusion_constraints": (
+            inclusion_plan_configuration(inclusion_plan)
+            if inclusion_plan is not None
+            else None
+        ),
         "attempt_count": len(attempts),
         "admissible_candidate_count": len(admissible),
         "attempts": attempts,
@@ -692,6 +1104,142 @@ def generate_irregular_tessellation(
     return final_paths  # type: ignore[return-value]
 
 
+def _population_volume_metrics(
+    cell_ids: np.ndarray,
+    volumes: np.ndarray,
+    target: float,
+    max_volume_difference: float,
+) -> Tuple[Dict[str, object], Set[int]]:
+    """Resume y comprueba una poblacion sin compararla con la otra."""
+
+    if not len(volumes):
+        return {
+            "cell_count": 0,
+            "target": target,
+            "total": 0.0,
+            "min": None,
+            "max": None,
+            "mean": None,
+            "coefficient_of_variation": None,
+            "max_relative_deviation": None,
+            "relative_difference": None,
+            "equivalent_diameter": {"min": None, "max": None, "mean": None},
+        }, set()
+
+    relative_deviations = np.abs(volumes - target) / target
+    relative_difference = float(np.max(volumes) - np.min(volumes)) / target
+    violation_ids = set(
+        cell_ids[relative_deviations > max_volume_difference + 1e-12].tolist()
+    )
+    if relative_difference > max_volume_difference + 1e-12:
+        violation_ids.add(int(cell_ids[int(np.argmin(volumes))]))
+        violation_ids.add(int(cell_ids[int(np.argmax(volumes))]))
+    diameters = np.asarray(
+        [volume_to_equivalent_diameter(float(volume)) for volume in volumes]
+    )
+    return {
+        "cell_count": int(len(volumes)),
+        "target": target,
+        "total": float(np.sum(volumes)),
+        "min": float(np.min(volumes)),
+        "max": float(np.max(volumes)),
+        "mean": float(np.mean(volumes)),
+        "coefficient_of_variation": float(np.std(volumes) / np.mean(volumes)),
+        "max_relative_deviation": float(np.max(relative_deviations)),
+        "relative_difference": relative_difference,
+        "equivalent_diameter": {
+            "min": float(np.min(diameters)),
+            "max": float(np.max(diameters)),
+            "mean": float(np.mean(diameters)),
+        },
+    }, violation_ids
+
+
+def build_inclusion_report(
+    plan: InclusionPlan, tessellation_report: Dict[str, object]
+) -> Dict[str, object]:
+    """Extrae un reporte autocontenido de la validacion de inclusiones."""
+
+    checks = tessellation_report["checks"]
+    inclusion_check_names = (
+        "inclusion_and_matrix_ids_match",
+        "inclusion_volume_difference_within_limit",
+        "matrix_volume_difference_within_limit",
+        "inclusion_volumes_match_target",
+        "matrix_volumes_match_target",
+        "inclusion_volume_fraction_within_tolerance",
+    )
+    inclusion_checks = {name: bool(checks[name]) for name in inclusion_check_names}
+    inclusion_checks["overall_tessellation_valid"] = bool(
+        tessellation_report["valid"]
+    )
+    volume_fraction = tessellation_report["inclusion_volume_fraction"]
+    populations = tessellation_report["volume_populations"]
+    configuration = inclusion_plan_configuration(plan)
+    return {
+        "valid": all(inclusion_checks.values()),
+        "requested_configuration": configuration["requested"],
+        "input_categories": configuration["input_categories"],
+        "derived_parameters": configuration["derived"],
+        "inclusion_cell_ids": configuration["inclusion_cell_ids"],
+        "matrix_cell_ids": configuration["matrix_cell_ids"],
+        "inclusion_cell_count": plan.count,
+        "matrix_cell_count": len(plan.matrix_cell_ids),
+        "inclusion_cell_fraction": plan.cell_fraction,
+        "target_file": configuration["target_file"],
+        "rounding": plan.rounding,
+        "targets": {
+            "inclusion_total_volume": plan.total_volume,
+            "inclusion_cell_volume": plan.cell_volume,
+            "inclusion_equivalent_diameter": plan.equivalent_diameter,
+            "matrix_cell_volume": plan.matrix_cell_volume,
+            "inclusion_volume_fraction_after_rounding": plan.volume_fraction,
+        },
+        "actual": {
+            "inclusions": populations["inclusions"],
+            "matrix": populations["matrix"],
+            "inclusion_volume_fraction": volume_fraction["actual"],
+            "inclusion_volume_fraction_absolute_error": volume_fraction[
+                "absolute_error"
+            ],
+        },
+        "volume_fraction": volume_fraction,
+        "tolerances": {
+            "within_population_relative_volume_difference": (
+                tessellation_report["constraints"]["max_volume_difference"]
+            ),
+            "inclusion_volume_fraction_absolute_error": (
+                plan.volume_fraction_tolerance
+            ),
+        },
+        "deviations": {
+            "inclusion_relative_difference": populations["inclusions"][
+                "relative_difference"
+            ],
+            "matrix_relative_difference": populations["matrix"][
+                "relative_difference"
+            ],
+            "inclusion_max_relative_deviation_from_target": populations[
+                "inclusions"
+            ]["max_relative_deviation"],
+            "matrix_max_relative_deviation_from_target": populations["matrix"][
+                "max_relative_deviation"
+            ],
+            "volume_fraction_absolute_error": volume_fraction["absolute_error"],
+        },
+        "checks": inclusion_checks,
+        "violations": {
+            "inclusion_cell_ids": tessellation_report["violations"][
+                "inclusion_volume_cell_ids"
+            ],
+            "matrix_cell_ids": tessellation_report["violations"][
+                "matrix_volume_cell_ids"
+            ],
+        },
+        "materials_or_fem_phases_assigned": False,
+    }
+
+
 def analyze_tessellation(
     stats_file: Path,
     expected_cells: int,
@@ -704,12 +1252,12 @@ def analyze_tessellation(
     min_sphericity_standard_deviation: float = 0.01,
     write_report: bool = True,
     raise_on_invalid: bool = True,
+    inclusion_plan: InclusionPlan | None = None,
 ) -> Dict[str, object]:
     """Comprueba cobertura, topologia y uniformidad de la teselacion.
 
-    La diferencia volumetrica se define de manera global como
-    ``(Vmax - Vmin) / Vobjetivo``. De esta forma no basta con que la desviacion
-    promedio sea pequena: todas las celdas deben caber dentro del intervalo.
+    Sin inclusiones conserva la diferencia global historica. Con inclusiones,
+    los extremos y el objetivo se comprueban por separado en cada poblacion.
     """
 
     data = np.atleast_2d(np.loadtxt(stats_file, dtype=float))
@@ -725,10 +1273,6 @@ def analyze_tessellation(
     expected_volume = math.prod(dimensions)
     volume_sum = float(np.sum(volumes))
     target_cell_volume = expected_volume / expected_cells
-    relative_deviations = np.abs(volumes - target_cell_volume) / target_cell_volume
-    relative_volume_difference = (
-        float(np.max(volumes) - np.min(volumes)) / target_cell_volume
-    )
     face_violations = cell_ids[(faces < min_faces) | (faces > max_faces)]
     face_histogram = Counter(int(value) for value in faces)
     irregularity_file = stats_file.parent / "irregularity_report.json"
@@ -737,26 +1281,151 @@ def analyze_tessellation(
         per_cell_irregularity = json.loads(
             irregularity_file.read_text(encoding="utf-8")
         )
-    volume_violation_ids = set(
-        cell_ids[relative_deviations > max_volume_difference + 1e-12].tolist()
-    )
-    if relative_volume_difference > max_volume_difference + 1e-12:
-        # La condicion es una diferencia entre extremos. Se marcan las dos
-        # celdas responsables incluso si cada una esta a menos de 5 % de la
-        # media, por ejemplo 0.96 y 1.04 veces el volumen objetivo.
-        volume_violation_ids.add(int(cell_ids[int(np.argmin(volumes))]))
-        volume_violation_ids.add(int(cell_ids[int(np.argmax(volumes))]))
 
-    # Estas dos comprobaciones son condiciones de aceptacion. Si fallan, el
-    # proceso se detiene aqui y no se crea una malla FEM de una geometria que no
-    # cumple la especificacion solicitada.
+    volume_populations: Dict[str, object] | None = None
+    inclusion_volume_fraction: Dict[str, object] | None = None
+    inclusion_violation_ids: Set[int] = set()
+    matrix_violation_ids: Set[int] = set()
+    population_checks: Dict[str, bool] = {}
+    if inclusion_plan is None:
+        relative_deviations = (
+            np.abs(volumes - target_cell_volume) / target_cell_volume
+        )
+        relative_volume_difference = (
+            float(np.max(volumes) - np.min(volumes)) / target_cell_volume
+        )
+        volume_violation_ids = set(
+            cell_ids[
+                relative_deviations > max_volume_difference + 1e-12
+            ].tolist()
+        )
+        if relative_volume_difference > max_volume_difference + 1e-12:
+            volume_violation_ids.add(int(cell_ids[int(np.argmin(volumes))]))
+            volume_violation_ids.add(int(cell_ids[int(np.argmax(volumes))]))
+        cell_volume_report: Dict[str, object] = {
+            "target": target_cell_volume,
+            "min": float(np.min(volumes)),
+            "max": float(np.max(volumes)),
+            "mean": float(np.mean(volumes)),
+            "coefficient_of_variation": float(np.std(volumes) / np.mean(volumes)),
+            "max_relative_deviation": float(np.max(relative_deviations)),
+            "relative_difference": relative_volume_difference,
+        }
+        volume_difference_within_limit = (
+            relative_volume_difference <= max_volume_difference + 1e-12
+        )
+        volume_difference_definition = "(Vmax - Vmin) / Vtarget"
+    else:
+        inclusion_ids = set(inclusion_plan.inclusion_cell_ids)
+        matrix_ids = set(inclusion_plan.matrix_cell_ids)
+        observed_ids = [int(cell_id) for cell_id in cell_ids]
+        ids_match = (
+            len(observed_ids) == expected_cells
+            and len(set(observed_ids)) == expected_cells
+            and set(observed_ids) == inclusion_ids | matrix_ids
+            and not inclusion_ids & matrix_ids
+        )
+        inclusion_mask = np.asarray(
+            [int(cell_id) in inclusion_ids for cell_id in cell_ids]
+        )
+        matrix_mask = np.asarray(
+            [int(cell_id) in matrix_ids for cell_id in cell_ids]
+        )
+        inclusion_metrics, inclusion_violation_ids = _population_volume_metrics(
+            cell_ids[inclusion_mask],
+            volumes[inclusion_mask],
+            inclusion_plan.cell_volume,
+            max_volume_difference,
+        )
+        matrix_metrics, matrix_violation_ids = _population_volume_metrics(
+            cell_ids[matrix_mask],
+            volumes[matrix_mask],
+            inclusion_plan.matrix_cell_volume,
+            max_volume_difference,
+        )
+        volume_populations = {
+            "comparison_across_populations_enforced": False,
+            "inclusions": inclusion_metrics,
+            "matrix": matrix_metrics,
+        }
+        actual_fraction = float(np.sum(volumes[inclusion_mask])) / expected_volume
+        fraction_error = abs(
+            actual_fraction - inclusion_plan.volume_fraction_reference
+        )
+        inclusion_volume_fraction = {
+            "requested": inclusion_plan.requested.get(
+                "inclusion_volume_fraction"
+            ),
+            "target_after_integer_rounding": inclusion_plan.volume_fraction,
+            "validation_reference": inclusion_plan.volume_fraction_reference,
+            "actual": actual_fraction,
+            "absolute_error": fraction_error,
+            "tolerance": inclusion_plan.volume_fraction_tolerance,
+        }
+        population_checks = {
+            "inclusion_and_matrix_ids_match": ids_match,
+            "inclusion_volume_difference_within_limit": bool(
+                inclusion_metrics["relative_difference"] is not None
+                and inclusion_metrics["relative_difference"]
+                <= max_volume_difference + 1e-12
+            ),
+            "matrix_volume_difference_within_limit": bool(
+                matrix_metrics["relative_difference"] is not None
+                and matrix_metrics["relative_difference"]
+                <= max_volume_difference + 1e-12
+            ),
+            "inclusion_volumes_match_target": bool(
+                inclusion_metrics["max_relative_deviation"] is not None
+                and inclusion_metrics["max_relative_deviation"]
+                <= max_volume_difference + 1e-12
+            ),
+            "matrix_volumes_match_target": bool(
+                matrix_metrics["max_relative_deviation"] is not None
+                and matrix_metrics["max_relative_deviation"]
+                <= max_volume_difference + 1e-12
+            ),
+            "inclusion_volume_fraction_within_tolerance": (
+                fraction_error
+                <= inclusion_plan.volume_fraction_tolerance + 1e-12
+            ),
+        }
+        volume_difference_within_limit = all(
+            population_checks[name]
+            for name in (
+                "inclusion_volume_difference_within_limit",
+                "matrix_volume_difference_within_limit",
+                "inclusion_volumes_match_target",
+                "matrix_volumes_match_target",
+            )
+        )
+        volume_violation_ids = inclusion_violation_ids | matrix_violation_ids
+        relative_volume_difference = max(
+            float(inclusion_metrics["relative_difference"] or 0.0),
+            float(matrix_metrics["relative_difference"] or 0.0),
+        )
+        cell_volume_report = {
+            "target": None,
+            "min": float(np.min(volumes)),
+            "max": float(np.max(volumes)),
+            "mean": float(np.mean(volumes)),
+            "coefficient_of_variation": float(np.std(volumes) / np.mean(volumes)),
+            "max_relative_deviation": None,
+            "relative_difference": None,
+            "global_extremes_compared_for_acceptance": False,
+        }
+        volume_difference_definition = (
+            "(Vmax - Vmin) / Vtarget dentro de cada poblacion"
+        )
+
     checks = {
         "cell_count": len(volumes) == expected_cells,
         "positive_cell_volumes": bool(np.all(volumes > 0.0)),
         "domain_volume": abs(volume_sum - expected_volume) / expected_volume <= 1e-6,
         "valid_polyhedra": bool(np.all(faces >= 4)),
         "faces_within_limits": len(face_violations) == 0,
-        "face_count_variation": len(face_histogram) > 1 if require_irregular else True,
+        "face_count_variation": (
+            len(face_histogram) > 1 if require_irregular else True
+        ),
         "geometric_irregularity": (
             float(np.std(sphericity)) >= min_sphericity_standard_deviation
             if require_irregular
@@ -767,9 +1436,8 @@ def analyze_tessellation(
             if require_irregular
             else True
         ),
-        "volume_difference_within_limit": (
-            relative_volume_difference <= max_volume_difference + 1e-12
-        ),
+        "volume_difference_within_limit": volume_difference_within_limit,
+        **population_checks,
     }
     required_checks = set(checks)
     if not enforce_face_limits:
@@ -783,7 +1451,15 @@ def analyze_tessellation(
             "max_faces": max_faces,
             "max_volume_difference": max_volume_difference,
             "face_limits_enforced": enforce_face_limits,
-            "volume_difference_definition": "(Vmax - Vmin) / Vtarget",
+            "volume_difference_definition": volume_difference_definition,
+            "volume_uniformity_evaluated_by_population": (
+                inclusion_plan is not None
+            ),
+            "inclusion_volume_fraction_tolerance": (
+                inclusion_plan.volume_fraction_tolerance
+                if inclusion_plan is not None
+                else None
+            ),
             "require_irregular": require_irregular,
             "min_sphericity_standard_deviation": (
                 min_sphericity_standard_deviation
@@ -796,25 +1472,23 @@ def analyze_tessellation(
         "volume_sum": volume_sum,
         "expected_volume": expected_volume,
         "relative_volume_error": abs(volume_sum - expected_volume) / expected_volume,
-        "cell_volume": {
-            "target": target_cell_volume,
-            "min": float(np.min(volumes)),
-            "max": float(np.max(volumes)),
-            "mean": float(np.mean(volumes)),
-            "coefficient_of_variation": float(np.std(volumes) / np.mean(volumes)),
-            "max_relative_deviation": float(np.max(relative_deviations)),
-            "relative_difference": relative_volume_difference,
-        },
+        "cell_volume": cell_volume_report,
+        "volume_populations": volume_populations,
+        "inclusion_volume_fraction": inclusion_volume_fraction,
         "faces_per_cell": {
             "min": int(np.min(faces)),
             "max": int(np.max(faces)),
             "mean": float(np.mean(faces)),
             "unique_counts": sorted(face_histogram),
-            "histogram": {str(key): face_histogram[key] for key in sorted(face_histogram)},
+            "histogram": {
+                str(key): face_histogram[key] for key in sorted(face_histogram)
+            },
         },
         "violations": {
             "face_cell_ids": face_violations.tolist(),
             "volume_cell_ids": sorted(volume_violation_ids),
+            "inclusion_volume_cell_ids": sorted(inclusion_violation_ids),
+            "matrix_volume_cell_ids": sorted(matrix_violation_ids),
         },
         "sphericity": {
             "min": float(np.min(sphericity)),
@@ -828,12 +1502,18 @@ def analyze_tessellation(
         (stats_file.parent / "tessellation_report.json").write_text(
             json.dumps(report, indent=2, sort_keys=True), encoding="utf-8"
         )
+        if inclusion_plan is not None:
+            inclusion_report = build_inclusion_report(inclusion_plan, report)
+            (stats_file.parent / "inclusion_report.json").write_text(
+                json.dumps(inclusion_report, indent=2, sort_keys=True),
+                encoding="utf-8",
+            )
     if raise_on_invalid and not report["valid"]:
         failed = [name for name in required_checks if not checks[name]]
         raise PipelineError(
             "Teselacion invalida. Comprobaciones fallidas: "
             f"{failed}. Caras observadas: {int(np.min(faces))}..{int(np.max(faces))}; "
-            "diferencia relativa de volumen: "
+            "diferencia relativa maxima de volumen aplicada: "
             f"{relative_volume_difference:.3%}. Consulte tessellation_report.json."
         )
     return report
@@ -1084,6 +1764,13 @@ def mesh_with_gmsh(
     volumen permanece visible durante ``generate(3)``, de modo que Gmsh no
     remalla la frontera y el ensamblaje final es estrictamente conformante.
     """
+
+    try:
+        import gmsh as gmsh_api
+    except ImportError as exc:
+        raise PipelineError(
+            "La API de Python de Gmsh solo es necesaria al generar esa malla"
+        ) from exc
 
     topology = _parse_geo_topology(geometry)
     if set(topology.surfaces_by_cell) != set(range(1, expected_cells + 1)):
@@ -1636,7 +2323,7 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
         raise PipelineError("Las tres dimensiones deben ser positivas")
     if args.cells < 1:
         raise PipelineError("El numero de celdas debe ser positivo")
-    if not 0.0 < args.quality_threshold <= 1.0:
+    if args.mesher != "none" and not 0.0 < args.quality_threshold <= 1.0:
         raise PipelineError("El umbral de calidad debe pertenecer a (0, 1]")
     if args.min_faces < 4:
         raise PipelineError("Un poliedro 3D cerrado necesita al menos 4 caras")
@@ -1654,20 +2341,50 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
             "los limites configurados deben incluir ese valor"
         )
 
+    inclusion_plan = resolve_inclusion_plan(
+        cells=args.cells,
+        dimensions=dimensions,
+        seed=args.seed,
+        inclusion_count=getattr(args, "inclusion_count", None),
+        inclusion_cell_fraction=getattr(
+            args, "inclusion_cell_fraction", None
+        ),
+        inclusion_volume_fraction=getattr(
+            args, "inclusion_volume_fraction", None
+        ),
+        inclusion_cell_volume=getattr(args, "inclusion_cell_volume", None),
+        inclusion_equivalent_diameter=getattr(
+            args, "inclusion_equivalent_diameter", None
+        ),
+        volume_fraction_tolerance=getattr(
+            args, "inclusion_volume_fraction_tolerance", 0.01
+        ),
+    )
+    if inclusion_plan is not None and args.morphology != "irregular":
+        raise PipelineError(
+            "Las inclusiones solo se admiten con --morphology irregular para "
+            "que sus tamanos formen parte de la optimizacion Laguerre"
+        )
+
     outdir = args.outdir.expanduser().resolve()
     outdir.mkdir(parents=True, exist_ok=True)
     neper = find_executable("neper")
-    gmsh = find_executable("gmsh")
-    mesh_size = (
-        float(args.mesh_size)
-        if args.mesh_size is not None
-        else automatic_mesh_size(dimensions, args.cells)
-    )
-    if mesh_size <= 0.0:
-        raise PipelineError("El tamano de malla debe ser positivo")
+    gmsh = find_executable("gmsh") if args.mesher != "none" else None
+    mesh_size: float | None = None
+    if args.mesher != "none":
+        mesh_size = (
+            float(args.mesh_size)
+            if args.mesh_size is not None
+            else automatic_mesh_size(dimensions, args.cells)
+        )
+        if mesh_size <= 0.0:
+            raise PipelineError("El tamano de malla debe ser positivo")
 
     print(f"Directorio de salida: {outdir}")
-    print(f"Tamano objetivo de elemento: {mesh_size:.6g}")
+    if mesh_size is None:
+        print("Modo solo teselacion: no se calculara ni generara ninguna malla")
+    else:
+        print(f"Tamano objetivo de elemento: {mesh_size:.6g}")
     print(
         "Restricciones: "
         + (
@@ -1690,6 +2407,11 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
             "Laguerre 3D: optimizacion volumetrica y validacion individual "
             "de poliedros arbitrarios"
         )
+    if inclusion_plan is not None:
+        print(
+            f"Inclusiones: {inclusion_plan.count} celdas, "
+            f"fraccion volumetrica objetivo {inclusion_plan.volume_fraction:.3%}"
+        )
     tess, geo, stats = generate_tessellation(
         neper=neper,
         outdir=outdir,
@@ -1702,6 +2424,7 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
         min_faces=args.min_faces,
         max_faces=args.max_faces,
         max_volume_difference=args.max_volume_difference,
+        inclusion_plan=inclusion_plan,
     )
     tessellation_report = analyze_tessellation(
         stats,
@@ -1712,16 +2435,19 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
         max_volume_difference=args.max_volume_difference,
         require_irregular=args.morphology == "irregular",
         enforce_face_limits=args.face_mode == "range",
+        inclusion_plan=inclusion_plan,
     )
 
     mesh_paths: Dict[str, Path] = {}
     neper_volume_mesh: Path | None = None
     if args.mesher in ("neper", "both"):
+        assert gmsh is not None and mesh_size is not None
         neper_volume_mesh = mesh_with_neper(
             neper, gmsh, tess, outdir, mesh_size
         )
         mesh_paths["neper"] = neper_volume_mesh
     if args.mesher in ("gmsh", "both"):
+        assert gmsh is not None and mesh_size is not None
         # Al ejecutar ambas rutas se reutiliza exactamente la superficie de la
         # malla Neper. En modo solo-Gmsh, Neper prepara unicamente esa frontera.
         boundary_mesh = (
@@ -1779,12 +2505,17 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
             "min_faces": args.min_faces,
             "max_faces": args.max_faces,
             "max_volume_difference": args.max_volume_difference,
+            "inclusions": (
+                inclusion_plan_configuration(inclusion_plan)
+                if inclusion_plan is not None
+                else None
+            ),
         },
         "environment": {
             "python": platform.python_version(),
             "platform": platform.platform(),
             "neper": tool_version(neper),
-            "gmsh": tool_version(gmsh),
+            "gmsh": tool_version(gmsh) if gmsh is not None else None,
         },
         "tessellation": tessellation_report,
         "constraint_search": (
@@ -1796,12 +2527,22 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
             if args.morphology == "irregular"
             else None
         ),
+        "inclusions": (
+            json.loads(
+                (outdir / "inclusion_report.json").read_text(encoding="utf-8")
+            )
+            if inclusion_plan is not None
+            else None
+        ),
         "meshes": mesh_reports,
     }
     (outdir / "summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8"
     )
-    print_comparison(mesh_reports)
+    if mesh_reports:
+        print_comparison(mesh_reports)
+    else:
+        print("\nTeselacion validada; no se solicitaron mallas.")
     print(f"\nResumen completo: {outdir / 'summary.json'}")
     return summary
 
@@ -1870,9 +2611,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--mesher",
-        choices=("neper", "gmsh", "both"),
+        choices=("none", "neper", "gmsh", "both"),
         default="both",
-        help="Ruta de mallado que se ejecutara (por defecto: ambas).",
+        help=(
+            "Ruta de mallado; none genera y valida solo la teselacion "
+            "(por defecto: ambas)."
+        ),
     )
     parser.add_argument(
         "--quality-threshold",
@@ -1886,6 +2630,49 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Desactiva la busqueda por regularizacion en el modo irregular y "
             "la regularizacion de los demas modos 3D."
+        ),
+    )
+    inclusion = parser.add_argument_group("celdas de inclusion")
+    inclusion.add_argument(
+        "--inclusion-count",
+        type=int,
+        default=None,
+        help="Numero entero de celdas de inclusion.",
+    )
+    inclusion.add_argument(
+        "--inclusion-cell-fraction",
+        type=float,
+        default=None,
+        help="Fraccion del numero total de celdas; se redondea al entero cercano.",
+    )
+    inclusion.add_argument(
+        "--inclusion-volume-fraction",
+        type=float,
+        default=None,
+        help="Fraccion del volumen del dominio ocupada por inclusiones.",
+    )
+    inclusion.add_argument(
+        "--inclusion-cell-volume",
+        type=float,
+        default=None,
+        help="Volumen objetivo de cada celda de inclusion.",
+    )
+    inclusion.add_argument(
+        "--inclusion-equivalent-diameter",
+        type=float,
+        default=None,
+        help=(
+            "Diametro esferico equivalente objetivo, en las unidades de "
+            "--dimensions."
+        ),
+    )
+    inclusion.add_argument(
+        "--inclusion-volume-fraction-tolerance",
+        type=float,
+        default=0.01,
+        help=(
+            "Error absoluto permitido para la fraccion volumetrica, incluida "
+            "la discretizacion del conteo (por defecto: 0.01)."
         ),
     )
     parser.add_argument(

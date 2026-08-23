@@ -1,12 +1,14 @@
 # Teselación 3D lista para probar en FEM
 
 La idea del proyecto es sencilla: llenar un paralelepípedo con granos
-poliedricos arbitrarios, mallarlo por dos caminos distintos y revisar que el
+poliedricos arbitrarios, decidir si hace falta mallarlo y revisar que el
 resultado tenga sentido antes de usarlo en un modelo FEM de fractura.
 
 Aquí no se separan fases ni se asignan materiales. Cada grano queda identificado
-como un grupo físico, pero decidir cuáles representan cemento o inclusiones es
-un proceso posterior.
+como un grupo físico. También se puede reservar una población geométrica con
+tamaños especiales para futuras inclusiones, pero convertirla en una fase FEM,
+asignarle material o crear interfaces cohesivas sigue siendo un proceso
+posterior.
 
 ## Cómo está hecho
 
@@ -14,15 +16,17 @@ El archivo principal es `neper_delaunay.py`. En el modo predeterminado hace lo
 siguiente:
 
 1. Neper genera varias teselaciones Laguerre directamente en 3D, con posiciones
-   y pesos libres para acercar los volúmenes entre sí.
+   y pesos `x,y,z,w` libres para acercarse a los volúmenes objetivo.
 2. Se prueban cuatro semillas y varias intensidades de regularización. No se
    usan patrones 2D, extrusiones, capas ni prismas repetidos.
-3. Se descarta cualquier candidato cuya diferencia global de volumen sea mayor
-   al límite o que tenga celdas sin suficientes caras inclinadas en 3D.
+3. Se descarta cualquier candidato que incumpla el volumen o que tenga celdas
+   sin suficientes caras inclinadas en 3D. Si hay inclusiones, sus volúmenes y
+   los de la matriz se revisan como dos poblaciones distintas.
 4. Entre los candidatos válidos se escoge el de menor complejidad de caras:
    primero el menor máximo por celda y después el menor promedio.
-5. Neper produce una malla tetraédrica y Gmsh produce otra sobre la misma
-   geometría. Las dos pasan por las mismas comprobaciones.
+5. Según `--mesher`, el programa puede detenerse después de validar la
+   teselación, producir una malla con Neper, otra con Gmsh o las dos. Las mallas
+   pasan por las mismas comprobaciones.
 
 “Mínimo” significa el menor valor encontrado dentro de la búsqueda reproducible
 que ejecuta el programa; no es una prueba matemática del mínimo global de todas
@@ -47,7 +51,8 @@ El programa nunca empieza con 5–10 y luego relaja la condición sin avisar. En
 `minimize`, ese intervalo ni siquiera es una condición de aceptación. En
 `range`, es obligatorio y no existe fallback automático.
 
-La condición de volumen sí se conserva en ambos modos:
+Sin inclusiones, la condición de volumen se conserva exactamente como antes en
+ambos modos:
 
 ```text
 (volumen_maximo - volumen_minimo) / volumen_objetivo <= 0.05
@@ -55,6 +60,110 @@ La condición de volumen sí se conserva en ambos modos:
 
 Se comparan los extremos para que un promedio no esconda una celda demasiado
 grande o demasiado pequeña.
+
+Con inclusiones esa comparación global sería engañosa: una inclusión grande y
+una celda de matriz pequeña pueden ser ambas correctas. Por eso se aplica la
+misma fórmula por separado dentro de las inclusiones y dentro de la matriz.
+También se comprueba aparte la fracción volumétrica total de inclusiones.
+
+## Generar únicamente la teselación
+
+`--mesher none` construye y valida la geometría sin ejecutar ningún mallador:
+
+```bash
+python neper_delaunay.py \
+  --cells 100 \
+  --face-mode minimize \
+  --mesher none \
+  --outdir tessellation_output
+```
+
+En este modo no se busca el ejecutable de Gmsh, no se calcula un tamaño de
+elemento y no se llaman las funciones de mallado de Neper ni Gmsh. El resultado
+puede ser válido basándose solo en la geometría; `summary.json` deja
+`"meshes": {}`. Los archivos principales son `tessellation.tess`,
+`tessellation.geo`, `tessellation.stcell`, `tessellation_report.json`,
+`irregularity_report.json`, `constraint_search_report.json` y `summary.json`.
+No se crean archivos `mesh_neper.*`, `mesh_boundary.*` ni `mesh_gmsh.*`.
+
+## Configurar celdas para inclusiones
+
+Las inclusiones se describen con tres categorías, pero solo se dan dos porque
+la tercera se calcula:
+
+- cantidad: `--inclusion-count` o `--inclusion-cell-fraction`;
+- volumen total: `--inclusion-volume-fraction`;
+- tamaño individual: `--inclusion-cell-volume` o
+  `--inclusion-equivalent-diameter`.
+
+No se pueden usar a la vez las dos opciones de una misma categoría ni entregar
+las tres categorías. Por ahora esta población se admite con la morfología
+predeterminada `irregular`, ya que allí los tamaños entran realmente en la
+optimización Laguerre. No se toma una teselación uniforme para etiquetarla al
+final.
+
+Cantidad directa más fracción volumétrica total:
+
+```bash
+python neper_delaunay.py \
+  --cells 100 \
+  --mesher none \
+  --inclusion-count 10 \
+  --inclusion-volume-fraction 0.20
+```
+
+Fracción del número de celdas más diámetro individual:
+
+```bash
+python neper_delaunay.py \
+  --cells 100 \
+  --mesher none \
+  --inclusion-cell-fraction 0.10 \
+  --inclusion-equivalent-diameter 0.30
+```
+
+Fracción volumétrica más volumen individual; aquí se deriva el número entero:
+
+```bash
+python neper_delaunay.py \
+  --cells 100 \
+  --mesher none \
+  --inclusion-volume-fraction 0.15 \
+  --inclusion-cell-volume 0.008
+```
+
+El volumen y el diámetro esférico equivalente son dos formas de expresar el
+mismo tamaño:
+
+```text
+volumen = pi / 6 * diametro^3
+diametro = (6 * volumen / pi)^(1/3)
+```
+
+El diámetro usa las mismas unidades de longitud de `--dimensions`; el volumen
+usa esas unidades al cubo. La celda sigue siendo un poliedro 3D arbitrario: el
+diámetro solo describe la esfera que tendría su mismo volumen.
+
+Cuando una fracción implica un conteo no entero se escoge el entero más
+cercano. Para la combinación fracción volumétrica + tamaño, el error absoluto
+predeterminado permitido es `0.01`, es decir, un punto porcentual. Se puede
+cambiar con `--inclusion-volume-fraction-tolerance`. Si ni el entero inferior
+ni el superior permiten cumplirlo, el programa falla mostrando ambos conteos,
+la fracción que produciría cada uno y sus desviaciones; nunca presenta el
+redondeo como coincidencia exacta.
+
+Neper recibe `inclusion_cell_targets.txt`, con un volumen objetivo por línea y
+por ID. Los IDs reservados se eligen de forma determinista con `--seed`, las
+celdas restantes se reparten el volumen de matriz y la suma de los objetivos
+coincide con el dominio. Los grupos físicos de las mallas siguen siendo uno por
+celda: no se combinan todas las inclusiones en una fase única.
+
+`inclusion_report.json` guarda lo solicitado, lo derivado, el redondeo, los IDs
+de inclusión y matriz, los volúmenes y diámetros objetivo y reales, la fracción
+volumétrica obtenida, las desviaciones, tolerancias y cada comprobación. La
+misma información aparece en la clave `inclusions` de `summary.json`. El campo
+`materials_or_fem_phases_assigned` permanece en `false` porque esto todavía no
+asigna materiales ni fases FEM.
 
 ## Por qué también se usa Gmsh
 
@@ -97,11 +206,13 @@ python neper_delaunay.py \
   --mesher both
 ```
 
-También se puede ejecutar un solo mallador:
+También se puede ejecutar un solo mallador o ninguno:
 
 ```bash
 python neper_delaunay.py --cells 100 --mesher neper
 python neper_delaunay.py --cells 100 --mesher gmsh
+python neper_delaunay.py --cells 100 --mesher both
+python neper_delaunay.py --cells 100 --mesher none
 ```
 
 Las morfologías `voronoi`, `uniform` y `constrained` se conservan como casos de
@@ -144,6 +255,8 @@ Los resultados principales quedan en `neper_output/`:
 - `constraint_search_report.json`, con todos los candidatos y el criterio de
   selección;
 - `irregularity_report.json`, con la comprobación 3D de cada celda;
+- `inclusion_cell_targets.txt` e `inclusion_report.json` cuando se configuraron
+  inclusiones;
 - `mesh_neper.msh`, `.inp`, `.vtk` y `.vtu`;
 - `mesh_gmsh.msh`, `.inp` y `.vtu`;
 - un reporte JSON por malla y `summary.json` con el resultado completo.
@@ -157,6 +270,8 @@ la geometría escogida. El INP de Gmsh incluye un `ELSET` por celda y los `NSET`
 Antes de aceptar el resultado se revisa:
 
 - cantidad de celdas, volumen del dominio y diferencia entre volúmenes;
+- con inclusiones, uniformidad contra el objetivo dentro de cada población y
+  fracción volumétrica total, sin comparar directamente los extremos de ambas;
 - poliedros Laguerre construidos realmente en 3D;
 - varias caras no alineadas con los ejes en cada una de las celdas;
 - variación suficiente de longitudes de arista dentro de cada poliedro;
