@@ -1,0 +1,23 @@
+.deps/
+.pytest_cache/
+.venv/
+__pycache__/
+neper_output/
+test_output/
+*_output/
+*.pyc
+*.pos
+
+# macOS y editores
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Empaquetado y cobertura de Python
+*.egg-info/
+build/
+dist/
+.coverage
+htmlcov/

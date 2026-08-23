@@ -1,0 +1,11 @@
+diff --git a/src/neut/neut_mesh/neut_mesh_op/neut_mesh_op_.h b/src/neut/neut_mesh/neut_mesh_op/neut_mesh_op_.h
+index 4365ee9..43083a2 100644
+--- a/src/neut/neut_mesh/neut_mesh_op/neut_mesh_op_.h
++++ b/src/neut/neut_mesh/neut_mesh_op/neut_mesh_op_.h
+@@ -7,4 +7,6 @@
+ #include<limits.h>
+ #include<string.h>
+ #include"neut.h"
++#ifdef HAVE_OPENMP
+ #include"omp.h"
++#endif
