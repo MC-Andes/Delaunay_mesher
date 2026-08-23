@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generacion y validacion de una teselacion Voronoi 3D para FEM.
+"""Generacion y validacion de una teselacion poliedrica 3D para FEM.
 
 El flujo usa Neper para construir y regularizar la teselacion dentro de un
 cuboide. A partir de una misma geometria genera dos mallas alternativas:
@@ -161,9 +161,63 @@ def automatic_mesh_size(dimensions: Tuple[float, float, float], cells: int) -> f
     return 0.4 * equivalent_diameter
 
 
-def morphology_arguments(morphology: str) -> List[str]:
-    # ``voronoi`` conserva la distribucion aleatoria de semillas. ``uniform``
-    # activa la optimizacion de Laguerre para acercar los volumenes entre si.
+def regular_grid_shape(
+    dimensions: Tuple[float, float, float], cells: int
+) -> Tuple[int, int, int]:
+    """Factoriza las celdas buscando poliedros con la menor anisotropia.
+
+    Neper acepta ``cube(nx,ny,nz)`` para construir una particion regular. Se
+    prueban todas las ternas enteras cuyo producto es ``cells`` y se elige la
+    que deja las longitudes LX/nx, LY/ny y LZ/nz lo mas parecidas posible.
+    Incluso para un numero primo existe la solucion 1 x 1 x cells, aunque en
+    ese caso conviene revisar la relacion de aspecto de la malla.
+    """
+
+    if cells < 1:
+        raise ValueError("El numero de celdas debe ser positivo")
+
+    best_shape: Tuple[int, int, int] | None = None
+    best_score: Tuple[float, float] | None = None
+    for nx in range(1, cells + 1):
+        if cells % nx:
+            continue
+        remaining = cells // nx
+        for ny in range(1, remaining + 1):
+            if remaining % ny:
+                continue
+            nz = remaining // ny
+            sizes = (
+                dimensions[0] / nx,
+                dimensions[1] / ny,
+                dimensions[2] / nz,
+            )
+            logarithms = tuple(math.log(value) for value in sizes)
+            logarithmic_mean = sum(logarithms) / 3.0
+            score = (
+                max(sizes) / min(sizes),
+                sum((value - logarithmic_mean) ** 2 for value in logarithms),
+            )
+            if best_score is None or score < best_score:
+                best_shape = (nx, ny, nz)
+                best_score = score
+
+    if best_shape is None:  # Solo es posible si ``cells`` no es positivo.
+        raise ValueError("No se pudo factorizar el numero de celdas")
+    return best_shape
+
+
+def morphology_arguments(
+    morphology: str,
+    dimensions: Tuple[float, float, float],
+    cells: int,
+) -> List[str]:
+    # ``constrained`` crea cuboides congruentes y se conserva solo como caso de
+    # referencia. ``irregular`` se construye en dos etapas dentro de
+    # ``generate_tessellation`` porque necesita semillas propias y una busqueda
+    # corta de regularizacion.
+    if morphology == "constrained":
+        nx, ny, nz = regular_grid_shape(dimensions, cells)
+        return ["-morpho", f"cube({nx},{ny},{nz})"]
     if morphology == "voronoi":
         return ["-morpho", "voronoi"]
     if morphology == "uniform":
@@ -178,7 +232,141 @@ def morphology_arguments(morphology: str) -> List[str]:
     raise PipelineError(f"Morfologia no soportada: {morphology}")
 
 
-# -----------------------------------------------------------------------------
+def tessellation_3d_irregularity_report(
+    tessellation_file: Path,
+    minimum_non_axis_faces: int = 3,
+    minimum_non_axis_fraction: float = 0.35,
+    minimum_edge_length_coefficient_of_variation: float = 0.15,
+) -> Dict[str, object]:
+    """Verifica que cada celda tenga una geometria arbitraria en 3D.
+
+    Una cara se considera inclinada si su normal no coincide, dentro de cinco
+    grados, con ninguno de los ejes cartesianos. Esto rechaza cubos, capas y
+    prismas extruidos aunque sus bases sean irregulares.
+    """
+
+    lines = tessellation_file.read_text(encoding="utf-8").splitlines()
+
+    def section(name: str) -> int:
+        try:
+            return next(
+                index for index, line in enumerate(lines) if line.strip() == name
+            )
+        except StopIteration as exc:
+            raise PipelineError(
+                f"Falta la seccion {name} en {tessellation_file}"
+            ) from exc
+
+    vertex_start = section("**vertex")
+    vertex_count = int(lines[vertex_start + 1].strip())
+    vertices: Dict[int, np.ndarray] = {}
+    for line in lines[vertex_start + 2 : vertex_start + 2 + vertex_count]:
+        fields = line.split()
+        vertices[int(fields[0])] = np.asarray(
+            [float(value) for value in fields[1:4]], dtype=float
+        )
+
+    edge_start = section("**edge")
+    edge_count = int(lines[edge_start + 1].strip())
+    edges: Dict[int, Tuple[int, int]] = {}
+    for line in lines[edge_start + 2 : edge_start + 2 + edge_count]:
+        fields = line.split()
+        edges[int(fields[0])] = (int(fields[1]), int(fields[2]))
+
+    face_start = section("**face")
+    face_count = int(lines[face_start + 1].strip())
+    face_is_inclined: Dict[int, bool] = {}
+    face_edges: Dict[int, List[int]] = {}
+    cursor = face_start + 2
+    axis_alignment_limit = math.cos(math.radians(5.0))
+    for _ in range(face_count):
+        face_id = int(lines[cursor].split()[0])
+        edge_fields = lines[cursor + 1].split()
+        edge_quantity = int(edge_fields[0])
+        face_edges[face_id] = [
+            abs(int(value)) for value in edge_fields[1 : 1 + edge_quantity]
+        ]
+        equation = [float(value) for value in lines[cursor + 2].split()]
+        normal = np.abs(np.asarray(equation[1:4], dtype=float))
+        face_is_inclined[face_id] = float(np.max(normal)) < axis_alignment_limit
+        cursor += 4
+
+    polyhedron_start = section("**polyhedron")
+    polyhedron_count = int(lines[polyhedron_start + 1].strip())
+    cell_metrics: List[Dict[str, object]] = []
+    failed: List[int] = []
+    for line in lines[
+        polyhedron_start + 2 : polyhedron_start + 2 + polyhedron_count
+    ]:
+        fields = line.split()
+        cell_id = int(fields[0])
+        face_quantity = int(fields[1])
+        face_ids = [abs(int(value)) for value in fields[2 : 2 + face_quantity]]
+        inclined = sum(face_is_inclined[face_id] for face_id in face_ids)
+        fraction = inclined / face_quantity
+        cell_edge_ids = {
+            edge_id for face_id in face_ids for edge_id in face_edges[face_id]
+        }
+        edge_lengths = np.asarray(
+            [
+                np.linalg.norm(
+                    vertices[edges[edge_id][0]] - vertices[edges[edge_id][1]]
+                )
+                for edge_id in cell_edge_ids
+            ]
+        )
+        edge_length_variation = float(
+            np.std(edge_lengths) / np.mean(edge_lengths)
+        )
+        valid = (
+            inclined >= minimum_non_axis_faces
+            and fraction >= minimum_non_axis_fraction
+            and edge_length_variation
+            >= minimum_edge_length_coefficient_of_variation
+        )
+        if not valid:
+            failed.append(cell_id)
+        cell_metrics.append(
+            {
+                "cell_id": cell_id,
+                "face_count": face_quantity,
+                "non_axis_aligned_face_count": inclined,
+                "non_axis_aligned_face_fraction": fraction,
+                "edge_length_coefficient_of_variation": edge_length_variation,
+                "valid": valid,
+            }
+        )
+
+    inclined_counts = [
+        int(item["non_axis_aligned_face_count"]) for item in cell_metrics
+    ]
+    inclined_fractions = [
+        float(item["non_axis_aligned_face_fraction"]) for item in cell_metrics
+    ]
+    edge_length_variations = [
+        float(item["edge_length_coefficient_of_variation"])
+        for item in cell_metrics
+    ]
+    return {
+        "valid": not failed,
+        "definition": (
+            "caras inclinadas en 3D y variacion de longitudes de arista por celda"
+        ),
+        "minimum_non_axis_aligned_faces": minimum_non_axis_faces,
+        "minimum_non_axis_aligned_fraction": minimum_non_axis_fraction,
+        "minimum_edge_length_coefficient_of_variation": (
+            minimum_edge_length_coefficient_of_variation
+        ),
+        "minimum_observed_non_axis_aligned_faces": min(inclined_counts),
+        "minimum_observed_non_axis_aligned_fraction": min(inclined_fractions),
+        "minimum_observed_edge_length_coefficient_of_variation": min(
+            edge_length_variations
+        ),
+        "failed_cell_ids": failed,
+        "cells": cell_metrics,
+    }
+
+
 # Generacion de la teselacion y primera ruta de mallado: Neper
 # -----------------------------------------------------------------------------
 
@@ -191,11 +379,29 @@ def generate_tessellation(
     seed: int,
     morphology: str,
     regularize: bool,
+    face_mode: str = "minimize",
+    min_faces: int = 5,
+    max_faces: int = 10,
+    max_volume_difference: float = 0.05,
 ) -> Tuple[Path, Path, Path]:
     """Genera archivos TESS, GEO y estadisticas de celdas."""
 
     base = "tessellation"
     domain = "cube(" + ",".join(f"{value:.12g}" for value in dimensions) + ")"
+
+    if morphology == "irregular":
+        return generate_irregular_tessellation(
+            neper=neper,
+            outdir=outdir,
+            dimensions=dimensions,
+            cells=cells,
+            seed=seed,
+            regularize=regularize,
+            face_mode=face_mode,
+            min_faces=min_faces,
+            max_faces=max_faces,
+            max_volume_difference=max_volume_difference,
+        )
 
     # Se desactiva el archivo de configuracion del usuario para que una misma
     # semilla produzca el mismo comando y los mismos parametros en otra maquina.
@@ -210,7 +416,7 @@ def generate_tessellation(
         str(seed),
         "-domain",
         domain,
-        *morphology_arguments(morphology),
+        *morphology_arguments(morphology, dimensions, cells),
         "-reg",
         "1" if regularize else "0",
         "-statcell",
@@ -231,12 +437,280 @@ def generate_tessellation(
     return tess, geo, stats
 
 
+def generate_irregular_tessellation(
+    neper: Path,
+    outdir: Path,
+    dimensions: Tuple[float, float, float],
+    cells: int,
+    seed: int,
+    regularize: bool,
+    face_mode: str,
+    min_faces: int,
+    max_faces: int,
+    max_volume_difference: float,
+) -> Tuple[Path, Path, Path]:
+    """Busca una teselacion Laguerre genuinamente tridimensional.
+
+    ``face_mode=minimize`` minimiza lexicograficamente la mayor cantidad de
+    caras y luego el promedio, siempre manteniendo el limite volumetrico y la
+    irregularidad 3D. ``face_mode=range`` acepta exclusivamente candidatos que
+    cumplan el intervalo solicitado. No existe relajacion automatica entre los
+    dos modos.
+    """
+
+    if face_mode not in {"minimize", "range"}:
+        raise PipelineError(f"Modo de caras no soportado: {face_mode}")
+
+    domain = "cube(" + ",".join(f"{value:.12g}" for value in dimensions) + ")"
+    half_interval = max_volume_difference / 2.0
+    attempts: List[Dict[str, object]] = []
+    admissible: List[Dict[str, object]] = []
+
+    def inspect_candidate(
+        base: str,
+        candidate_seed: int,
+        kind: str,
+        parameters: Dict[str, object],
+    ) -> Dict[str, object]:
+        paths = tuple(
+            outdir / f"{base}.{suffix}" for suffix in ("tess", "geo", "stcell")
+        )
+        missing = [path.name for path in paths if not path.is_file()]
+        if missing:
+            raise PipelineError(
+                f"Neper no genero los archivos del candidato {base}: {missing}"
+            )
+        irregularity = tessellation_3d_irregularity_report(paths[0])
+        (outdir / "irregularity_report.json").write_text(
+            json.dumps(irregularity, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+        report = analyze_tessellation(
+            paths[2],
+            cells,
+            dimensions,
+            min_faces=min_faces,
+            max_faces=max_faces,
+            max_volume_difference=max_volume_difference,
+            require_irregular=True,
+            enforce_face_limits=face_mode == "range",
+            write_report=False,
+            raise_on_invalid=False,
+        )
+        attempt = {
+            "base": base,
+            "seed": candidate_seed,
+            "kind": kind,
+            "parameters": parameters,
+            "admissible": report["valid"],
+            "faces_within_requested_range": report["observations"][
+                "faces_within_requested_limits"
+            ],
+            "every_cell_is_3d_irregular": irregularity["valid"],
+            "faces_min": report["faces_per_cell"]["min"],
+            "faces_max": report["faces_per_cell"]["max"],
+            "faces_mean": report["faces_per_cell"]["mean"],
+            "volume_relative_difference": report["cell_volume"][
+                "relative_difference"
+            ],
+            "sphericity_standard_deviation": report["sphericity"][
+                "standard_deviation"
+            ],
+        }
+        attempts.append(attempt)
+        candidate = {
+            "paths": paths,
+            "log": outdir / f"{base}.log",
+            "report": report,
+            "irregularity": irregularity,
+            "attempt": attempt,
+        }
+        if report["valid"]:
+            admissible.append(candidate)
+        return candidate
+
+    raw_candidates: List[Dict[str, object]] = []
+    for index in range(4):
+        candidate_seed = seed + index
+        base = f"candidate_3d_seed_{candidate_seed:04d}_raw"
+        command = [
+            str(neper),
+            "--rcfile",
+            "none",
+            "-T",
+            "-n",
+            str(cells),
+            "-id",
+            str(candidate_seed),
+            "-domain",
+            domain,
+            "-morpho",
+            f"size:interval({1.0 - half_interval:.12g},{1.0 + half_interval:.12g})",
+            "-morphooptidof",
+            "x,y,z,w",
+            "-morphooptiobjective",
+            "general:Linf",
+            "-morphooptialgomaxiter",
+            "10000",
+            "-morphooptistop",
+            "val<1e-4||iter>=10000",
+            "-reg",
+            "0",
+            "-statcell",
+            "id,vol,facenb,x,y,z,sphericity",
+            "-format",
+            "tess,geo",
+            "-o",
+            base,
+        ]
+        run_command(command, outdir, outdir / f"{base}.log")
+        raw_candidates.append(
+            inspect_candidate(base, candidate_seed, "laguerre_3d", {})
+        )
+
+    # Estas variantes eliminan caras pequenas con diferentes intensidades. La
+    # busqueda no acepta ninguna que rompa el volumen o vuelva regular una celda.
+    regularization_settings = (
+        (0.2, 5),
+        (0.2, 10),
+        (0.2, 20),
+        (0.4, 5),
+        (0.4, 20),
+        (0.8, 20),
+        (1.2, 30),
+        (1.6, 40),
+        (2.0, 40),
+    )
+    if regularize:
+        for raw_index, raw in enumerate(raw_candidates, start=1):
+            for setting_index, (selection_ratio, maximum_iterations) in enumerate(
+                regularization_settings, start=1
+            ):
+                base = f"candidate_3d_reg_{raw_index:02d}_{setting_index:02d}"
+                command = [
+                    str(neper),
+                    "--rcfile",
+                    "none",
+                    "-T",
+                    "-loadtess",
+                    str(raw["paths"][0]),
+                    "-reg",
+                    "1",
+                    "-rsel",
+                    str(selection_ratio),
+                    "-fmax",
+                    str(maximum_iterations),
+                    "-statcell",
+                    "id,vol,facenb,x,y,z,sphericity",
+                    "-format",
+                    "tess,geo",
+                    "-o",
+                    base,
+                ]
+                run_command(command, outdir, outdir / f"{base}.log")
+                inspect_candidate(
+                    base,
+                    int(raw["attempt"]["seed"]),
+                    "laguerre_3d_regularized",
+                    {"rsel": selection_ratio, "fmax": maximum_iterations},
+                )
+
+    search_report = {
+        "face_mode": face_mode,
+        "automatic_fallback": False,
+        "requested_face_interval": (
+            [min_faces, max_faces] if face_mode == "range" else None
+        ),
+        "volume_constraint_enforced": True,
+        "requested_max_volume_difference": max_volume_difference,
+        "attempt_count": len(attempts),
+        "admissible_candidate_count": len(admissible),
+        "attempts": attempts,
+    }
+    if not admissible:
+        search_report.update(
+            {"selection_objective": None, "selected_candidate": None}
+        )
+        (outdir / "constraint_search_report.json").write_text(
+            json.dumps(search_report, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        if face_mode == "range":
+            detail = f"el intervalo estricto de {min_faces}..{max_faces} caras"
+        else:
+            detail = "el limite de volumen y la irregularidad 3D"
+        raise PipelineError(
+            f"Ninguno de los {len(attempts)} candidatos cumplio {detail}. "
+            "Consulte constraint_search_report.json."
+        )
+
+    if face_mode == "minimize":
+        selected = min(
+            admissible,
+            key=lambda item: (
+                int(item["report"]["faces_per_cell"]["max"]),
+                float(item["report"]["faces_per_cell"]["mean"]),
+                -float(item["report"]["sphericity"]["standard_deviation"]),
+            ),
+        )
+        selection_objective = (
+            "min(faces_max), luego min(faces_mean), luego max(std(sphericity))"
+        )
+    else:
+        selected = max(
+            admissible,
+            key=lambda item: float(
+                item["report"]["sphericity"]["standard_deviation"]
+            ),
+        )
+        selection_objective = "max(std(sphericity)) dentro del intervalo estricto"
+
+    final_paths = tuple(
+        outdir / f"tessellation.{suffix}" for suffix in ("tess", "geo", "stcell")
+    )
+    for source, target in zip(selected["paths"], final_paths):
+        shutil.copy2(source, target)
+    shutil.copy2(selected["log"], outdir / "tessellation.log")
+    (outdir / "irregularity_report.json").write_text(
+        json.dumps(selected["irregularity"], indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    search_report.update({
+        "selection_objective": selection_objective,
+        "selected_candidate": selected["attempt"],
+    })
+    (outdir / "constraint_search_report.json").write_text(
+        json.dumps(search_report, indent=2, sort_keys=True), encoding="utf-8"
+    )
+
+    construction_dir = outdir / "construction"
+    construction_dir.mkdir(exist_ok=True)
+    for path in outdir.glob("candidate_3d_*"):
+        target = construction_dir / path.name
+        if target.exists():
+            target.unlink()
+        path.replace(target)
+    return final_paths  # type: ignore[return-value]
+
+
 def analyze_tessellation(
     stats_file: Path,
     expected_cells: int,
     dimensions: Tuple[float, float, float],
+    min_faces: int = 5,
+    max_faces: int = 10,
+    max_volume_difference: float = 0.05,
+    require_irregular: bool = False,
+    enforce_face_limits: bool = True,
+    min_sphericity_standard_deviation: float = 0.01,
+    write_report: bool = True,
+    raise_on_invalid: bool = True,
 ) -> Dict[str, object]:
-    """Comprueba cobertura y propiedades basicas de la teselacion."""
+    """Comprueba cobertura, topologia y uniformidad de la teselacion.
+
+    La diferencia volumetrica se define de manera global como
+    ``(Vmax - Vmin) / Vobjetivo``. De esta forma no basta con que la desviacion
+    promedio sea pequena: todas las celdas deben caber dentro del intervalo.
+    """
 
     data = np.atleast_2d(np.loadtxt(stats_file, dtype=float))
     if data.shape[1] != 7:
@@ -244,50 +718,124 @@ def analyze_tessellation(
             f"Formato inesperado en {stats_file}: {data.shape[1]} columnas"
         )
 
+    cell_ids = data[:, 0].astype(int)
     volumes = data[:, 1]
     faces = data[:, 2].astype(int)
     sphericity = data[:, 6]
     expected_volume = math.prod(dimensions)
     volume_sum = float(np.sum(volumes))
+    target_cell_volume = expected_volume / expected_cells
+    relative_deviations = np.abs(volumes - target_cell_volume) / target_cell_volume
+    relative_volume_difference = (
+        float(np.max(volumes) - np.min(volumes)) / target_cell_volume
+    )
+    face_violations = cell_ids[(faces < min_faces) | (faces > max_faces)]
+    face_histogram = Counter(int(value) for value in faces)
+    irregularity_file = stats_file.parent / "irregularity_report.json"
+    per_cell_irregularity: Dict[str, object] | None = None
+    if irregularity_file.is_file():
+        per_cell_irregularity = json.loads(
+            irregularity_file.read_text(encoding="utf-8")
+        )
+    volume_violation_ids = set(
+        cell_ids[relative_deviations > max_volume_difference + 1e-12].tolist()
+    )
+    if relative_volume_difference > max_volume_difference + 1e-12:
+        # La condicion es una diferencia entre extremos. Se marcan las dos
+        # celdas responsables incluso si cada una esta a menos de 5 % de la
+        # media, por ejemplo 0.96 y 1.04 veces el volumen objetivo.
+        volume_violation_ids.add(int(cell_ids[int(np.argmin(volumes))]))
+        volume_violation_ids.add(int(cell_ids[int(np.argmax(volumes))]))
 
-    # La dispersion de volumen y el numero de caras se reportan, pero no se usan
-    # como filtros artificiales: una celda Voronoi valida puede tener mas de diez
-    # caras o un volumen bastante distinto al promedio.
+    # Estas dos comprobaciones son condiciones de aceptacion. Si fallan, el
+    # proceso se detiene aqui y no se crea una malla FEM de una geometria que no
+    # cumple la especificacion solicitada.
     checks = {
         "cell_count": len(volumes) == expected_cells,
         "positive_cell_volumes": bool(np.all(volumes > 0.0)),
         "domain_volume": abs(volume_sum - expected_volume) / expected_volume <= 1e-6,
         "valid_polyhedra": bool(np.all(faces >= 4)),
+        "faces_within_limits": len(face_violations) == 0,
+        "face_count_variation": len(face_histogram) > 1 if require_irregular else True,
+        "geometric_irregularity": (
+            float(np.std(sphericity)) >= min_sphericity_standard_deviation
+            if require_irregular
+            else True
+        ),
+        "every_cell_geometrically_irregular": (
+            bool(per_cell_irregularity and per_cell_irregularity.get("valid"))
+            if require_irregular
+            else True
+        ),
+        "volume_difference_within_limit": (
+            relative_volume_difference <= max_volume_difference + 1e-12
+        ),
     }
+    required_checks = set(checks)
+    if not enforce_face_limits:
+        required_checks.remove("faces_within_limits")
     report: Dict[str, object] = {
-        "valid": all(checks.values()),
+        "valid": all(checks[name] for name in required_checks),
         "checks": checks,
+        "required_checks": sorted(required_checks),
+        "constraints": {
+            "min_faces": min_faces,
+            "max_faces": max_faces,
+            "max_volume_difference": max_volume_difference,
+            "face_limits_enforced": enforce_face_limits,
+            "volume_difference_definition": "(Vmax - Vmin) / Vtarget",
+            "require_irregular": require_irregular,
+            "min_sphericity_standard_deviation": (
+                min_sphericity_standard_deviation
+            ),
+        },
         "cell_count": int(len(volumes)),
+        "observations": {
+            "faces_within_requested_limits": len(face_violations) == 0,
+        },
         "volume_sum": volume_sum,
         "expected_volume": expected_volume,
         "relative_volume_error": abs(volume_sum - expected_volume) / expected_volume,
         "cell_volume": {
+            "target": target_cell_volume,
             "min": float(np.min(volumes)),
             "max": float(np.max(volumes)),
             "mean": float(np.mean(volumes)),
             "coefficient_of_variation": float(np.std(volumes) / np.mean(volumes)),
+            "max_relative_deviation": float(np.max(relative_deviations)),
+            "relative_difference": relative_volume_difference,
         },
         "faces_per_cell": {
             "min": int(np.min(faces)),
             "max": int(np.max(faces)),
             "mean": float(np.mean(faces)),
+            "unique_counts": sorted(face_histogram),
+            "histogram": {str(key): face_histogram[key] for key in sorted(face_histogram)},
+        },
+        "violations": {
+            "face_cell_ids": face_violations.tolist(),
+            "volume_cell_ids": sorted(volume_violation_ids),
         },
         "sphericity": {
             "min": float(np.min(sphericity)),
+            "max": float(np.max(sphericity)),
             "mean": float(np.mean(sphericity)),
+            "standard_deviation": float(np.std(sphericity)),
         },
+        "polyhedron_irregularity": per_cell_irregularity,
     }
-    (stats_file.parent / "tessellation_report.json").write_text(
-        json.dumps(report, indent=2, sort_keys=True), encoding="utf-8"
-    )
-    if not report["valid"]:
-        failed = [name for name, passed in checks.items() if not passed]
-        raise PipelineError(f"Teselacion invalida. Comprobaciones fallidas: {failed}")
+    if write_report:
+        (stats_file.parent / "tessellation_report.json").write_text(
+            json.dumps(report, indent=2, sort_keys=True), encoding="utf-8"
+        )
+    if raise_on_invalid and not report["valid"]:
+        failed = [name for name in required_checks if not checks[name]]
+        raise PipelineError(
+            "Teselacion invalida. Comprobaciones fallidas: "
+            f"{failed}. Caras observadas: {int(np.min(faces))}..{int(np.max(faces))}; "
+            "diferencia relativa de volumen: "
+            f"{relative_volume_difference:.3%}. Consulte tessellation_report.json."
+        )
     return report
 
 
@@ -1090,6 +1638,21 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
         raise PipelineError("El numero de celdas debe ser positivo")
     if not 0.0 < args.quality_threshold <= 1.0:
         raise PipelineError("El umbral de calidad debe pertenecer a (0, 1]")
+    if args.min_faces < 4:
+        raise PipelineError("Un poliedro 3D cerrado necesita al menos 4 caras")
+    if args.max_faces < args.min_faces:
+        raise PipelineError("--max-faces debe ser mayor o igual que --min-faces")
+    if not 0.0 < args.max_volume_difference < 1.0:
+        raise PipelineError(
+            "--max-volume-difference debe expresarse como una fraccion en (0, 1)"
+        )
+    if args.face_mode == "range" and args.morphology == "constrained" and not (
+        args.min_faces <= 6 <= args.max_faces
+    ):
+        raise PipelineError(
+            "La morfologia constrained produce 6 caras por celda; "
+            "los limites configurados deben incluir ese valor"
+        )
 
     outdir = args.outdir.expanduser().resolve()
     outdir.mkdir(parents=True, exist_ok=True)
@@ -1105,6 +1668,28 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
 
     print(f"Directorio de salida: {outdir}")
     print(f"Tamano objetivo de elemento: {mesh_size:.6g}")
+    print(
+        "Restricciones: "
+        + (
+            f"{args.min_faces}..{args.max_faces} caras; "
+            if args.face_mode == "range"
+            else "minimizar cantidad de caras; "
+        )
+        + "diferencia maxima de volumen "
+        f"{args.max_volume_difference:.2%}"
+    )
+    grid_shape: Tuple[int, int, int] | None = None
+    if args.morphology == "constrained":
+        grid_shape = regular_grid_shape(dimensions, args.cells)
+        print(
+            "Division regular seleccionada: "
+            f"{grid_shape[0]} x {grid_shape[1]} x {grid_shape[2]}"
+        )
+    elif args.morphology == "irregular":
+        print(
+            "Laguerre 3D: optimizacion volumetrica y validacion individual "
+            "de poliedros arbitrarios"
+        )
     tess, geo, stats = generate_tessellation(
         neper=neper,
         outdir=outdir,
@@ -1113,8 +1698,21 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
         seed=args.seed,
         morphology=args.morphology,
         regularize=not args.no_regularization,
+        face_mode=args.face_mode,
+        min_faces=args.min_faces,
+        max_faces=args.max_faces,
+        max_volume_difference=args.max_volume_difference,
     )
-    tessellation_report = analyze_tessellation(stats, args.cells, dimensions)
+    tessellation_report = analyze_tessellation(
+        stats,
+        args.cells,
+        dimensions,
+        min_faces=args.min_faces,
+        max_faces=args.max_faces,
+        max_volume_difference=args.max_volume_difference,
+        require_irregular=args.morphology == "irregular",
+        enforce_face_limits=args.face_mode == "range",
+    )
 
     mesh_paths: Dict[str, Path] = {}
     neper_volume_mesh: Path | None = None
@@ -1165,10 +1763,22 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
             "cells": args.cells,
             "seed": args.seed,
             "morphology": args.morphology,
-            "regularization": not args.no_regularization,
+            "face_mode": args.face_mode,
+            "grid_shape": grid_shape,
+            "regularization": (
+                not args.no_regularization
+            ),
+            "construction": (
+                "optimized_laguerre_3d"
+                if args.morphology == "irregular"
+                else "native_neper_3d"
+            ),
             "mesh_size": mesh_size,
             "mesher": args.mesher,
             "quality_threshold": args.quality_threshold,
+            "min_faces": args.min_faces,
+            "max_faces": args.max_faces,
+            "max_volume_difference": args.max_volume_difference,
         },
         "environment": {
             "python": platform.python_version(),
@@ -1177,6 +1787,15 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
             "gmsh": tool_version(gmsh),
         },
         "tessellation": tessellation_report,
+        "constraint_search": (
+            json.loads(
+                (outdir / "constraint_search_report.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            if args.morphology == "irregular"
+            else None
+        ),
         "meshes": mesh_reports,
     }
     (outdir / "summary.json").write_text(
@@ -1190,7 +1809,7 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Genera una teselacion Voronoi 3D y compara mallas tetraedricas "
+            "Genera una teselacion poliedrica 3D y compara mallas tetraedricas "
             "producidas por Neper y Gmsh."
         )
     )
@@ -1206,9 +1825,42 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=1, help="Semilla reproducible.")
     parser.add_argument(
         "--morphology",
-        choices=("voronoi", "uniform"),
-        default="voronoi",
-        help="Voronoi Poisson o Laguerre de volumen casi uniforme.",
+        choices=("irregular", "constrained", "voronoi", "uniform"),
+        default="irregular",
+        help=(
+            "Irregular busca poliedros Laguerre 3D arbitrarios; constrained se "
+            "conserva como referencia regular."
+        ),
+    )
+    parser.add_argument(
+        "--face-mode",
+        choices=("minimize", "range"),
+        default="minimize",
+        help=(
+            "minimize busca la menor complejidad de caras compatible con el "
+            "volumen; range exige --min-faces y --max-faces sin fallback."
+        ),
+    )
+    parser.add_argument(
+        "--min-faces",
+        type=int,
+        default=5,
+        help="Numero minimo de caras permitido por poliedro (por defecto: 5).",
+    )
+    parser.add_argument(
+        "--max-faces",
+        type=int,
+        default=10,
+        help="Numero maximo de caras permitido por poliedro (por defecto: 10).",
+    )
+    parser.add_argument(
+        "--max-volume-difference",
+        type=float,
+        default=0.05,
+        help=(
+            "Limite para (Vmax-Vmin)/Vobjetivo, expresado como fraccion "
+            "(por defecto: 0.05)."
+        ),
     )
     parser.add_argument(
         "--mesh-size",
@@ -1225,13 +1877,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--quality-threshold",
         type=float,
-        default=0.10,
-        help="Calidad mean-ratio minima aceptada (por defecto: 0.10).",
+        default=0.05,
+        help="Calidad mean-ratio minima aceptada (por defecto: 0.05).",
     )
     parser.add_argument(
         "--no-regularization",
         action="store_true",
-        help="Desactiva la regularizacion de Neper (no recomendado para FEM).",
+        help=(
+            "Desactiva la busqueda por regularizacion en el modo irregular y "
+            "la regularizacion de los demas modos 3D."
+        ),
     )
     parser.add_argument(
         "--outdir",
