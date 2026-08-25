@@ -36,6 +36,13 @@ import meshio
 import numpy as np
 
 
+# Cuando se ejecuta como script, los modulos especializados deben reutilizar
+# esta misma instancia y, en particular, la misma clase ``PipelineError``.
+# Sin el alias Python volveria a cargar el archivo bajo el nombre del modulo.
+if __name__ == "__main__":
+    sys.modules.setdefault("neper_delaunay", sys.modules[__name__])
+
+
 TETRA_NODE_COUNT = {4: 4, 11: 10}  # Tipos Gmsh: tetra lineal/cuadratico.
 
 
@@ -396,10 +403,13 @@ def tool_version(executable: Path) -> str:
     return lines[-1] if lines else "desconocida"
 
 
-def run_command(command: Sequence[str], cwd: Path, log_file: Path) -> None:
+def run_command(
+    command: Sequence[str], cwd: Path, log_file: Path, *, verbose: bool = True
+) -> None:
     """Ejecuta un comando, guarda su salida completa y propaga errores utiles."""
 
-    print(f"Ejecutando: {shlex.join([str(item) for item in command])}")
+    if verbose:
+        print(f"Ejecutando: {shlex.join([str(item) for item in command])}")
     completed = subprocess.run(
         [str(item) for item in command],
         cwd=str(cwd),
@@ -418,7 +428,8 @@ def run_command(command: Sequence[str], cwd: Path, log_file: Path) -> None:
             f"El comando fallo con codigo {completed.returncode}. "
             f"Registro: {log_file}\n{tail}"
         )
-    print(f"  OK. Registro: {log_file.name}")
+    if verbose:
+        print(f"  OK. Registro: {log_file.name}")
 
 
 def automatic_mesh_size(dimensions: Tuple[float, float, float], cells: int) -> float:
@@ -518,78 +529,54 @@ def tessellation_3d_irregularity_report(
     prismas extruidos aunque sus bases sean irregulares.
     """
 
-    lines = tessellation_file.read_text(encoding="utf-8").splitlines()
+    # El modo historico conserva sus umbrales, pero consume el mismo modelo
+    # topologico estructurado usado por particle-matrix. Asi solo existe un
+    # interprete del formato TESS en el repositorio.
+    from neper_topology import load_tessellation
 
-    def section(name: str) -> int:
-        try:
-            return next(
-                index for index, line in enumerate(lines) if line.strip() == name
-            )
-        except StopIteration as exc:
-            raise PipelineError(
-                f"Falta la seccion {name} en {tessellation_file}"
-            ) from exc
-
-    vertex_start = section("**vertex")
-    vertex_count = int(lines[vertex_start + 1].strip())
-    vertices: Dict[int, np.ndarray] = {}
-    for line in lines[vertex_start + 2 : vertex_start + 2 + vertex_count]:
-        fields = line.split()
-        vertices[int(fields[0])] = np.asarray(
-            [float(value) for value in fields[1:4]], dtype=float
+    try:
+        topology = load_tessellation(tessellation_file, tolerance=1.0e-9)
+    except (OSError, ValueError) as exc:
+        raise PipelineError(str(exc)) from exc
+    if topology.dimension != 3:
+        raise PipelineError(
+            f"La irregularidad 3D requiere un TESS tridimensional: {tessellation_file}"
         )
 
-    edge_start = section("**edge")
-    edge_count = int(lines[edge_start + 1].strip())
-    edges: Dict[int, Tuple[int, int]] = {}
-    for line in lines[edge_start + 2 : edge_start + 2 + edge_count]:
-        fields = line.split()
-        edges[int(fields[0])] = (int(fields[1]), int(fields[2]))
-
-    face_start = section("**face")
-    face_count = int(lines[face_start + 1].strip())
-    face_is_inclined: Dict[int, bool] = {}
-    face_edges: Dict[int, List[int]] = {}
-    cursor = face_start + 2
     axis_alignment_limit = math.cos(math.radians(5.0))
-    for _ in range(face_count):
-        face_id = int(lines[cursor].split()[0])
-        edge_fields = lines[cursor + 1].split()
-        edge_quantity = int(edge_fields[0])
-        face_edges[face_id] = [
-            abs(int(value)) for value in edge_fields[1 : 1 + edge_quantity]
-        ]
-        equation = [float(value) for value in lines[cursor + 2].split()]
-        normal = np.abs(np.asarray(equation[1:4], dtype=float))
-        face_is_inclined[face_id] = float(np.max(normal)) < axis_alignment_limit
-        cursor += 4
-
-    polyhedron_start = section("**polyhedron")
-    polyhedron_count = int(lines[polyhedron_start + 1].strip())
     cell_metrics: List[Dict[str, object]] = []
     failed: List[int] = []
-    for line in lines[
-        polyhedron_start + 2 : polyhedron_start + 2 + polyhedron_count
-    ]:
-        fields = line.split()
-        cell_id = int(fields[0])
-        face_quantity = int(fields[1])
-        face_ids = [abs(int(value)) for value in fields[2 : 2 + face_quantity]]
-        inclined = sum(face_is_inclined[face_id] for face_id in face_ids)
+    for cell_id, cell in sorted(topology.cells.items()):
+        face_ids = [abs(value) for value in cell.face_ids]
+        face_quantity = len(face_ids)
+        inclined = sum(
+            max(abs(value) for value in topology.faces[face_id].normal)
+            < axis_alignment_limit
+            for face_id in face_ids
+        )
         fraction = inclined / face_quantity
-        cell_edge_ids = {
-            edge_id for face_id in face_ids for edge_id in face_edges[face_id]
-        }
         edge_lengths = np.asarray(
             [
                 np.linalg.norm(
-                    vertices[edges[edge_id][0]] - vertices[edges[edge_id][1]]
+                    np.asarray(
+                        topology.vertices[
+                            topology.edges[edge_id].vertex_ids[0]
+                        ].coordinates
+                    )
+                    - np.asarray(
+                        topology.vertices[
+                            topology.edges[edge_id].vertex_ids[1]
+                        ].coordinates
+                    )
                 )
-                for edge_id in cell_edge_ids
+                for edge_id in cell.edge_ids
             ]
         )
-        edge_length_variation = float(
-            np.std(edge_lengths) / np.mean(edge_lengths)
+        mean_edge_length = float(np.mean(edge_lengths))
+        edge_length_variation = (
+            float(np.std(edge_lengths) / mean_edge_length)
+            if mean_edge_length > 0.0
+            else 0.0
         )
         valid = (
             inclined >= minimum_non_axis_faces
@@ -620,6 +607,8 @@ def tessellation_3d_irregularity_report(
         float(item["edge_length_coefficient_of_variation"])
         for item in cell_metrics
     ]
+    if not cell_metrics:
+        raise PipelineError(f"El TESS no contiene poliedros: {tessellation_file}")
     return {
         "valid": not failed,
         "definition": (
@@ -2318,6 +2307,14 @@ def print_comparison(reports: Dict[str, Dict[str, object]]) -> None:
 
 
 def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
+    # El modelo de fases tiene su propia orquestacion y se bifurca antes de
+    # validar o resolver cualquier opcion historica. Esto evita que conceptos
+    # como ``--cells`` o los limites de caras cambien su semantica original.
+    if getattr(args, "model", "tessellation") == "particle-matrix":
+        from particle_pipeline import run_particle_matrix_pipeline
+
+        return run_particle_matrix_pipeline(args)
+
     dimensions = tuple(float(value) for value in args.dimensions)
     if len(dimensions) != 3 or any(value <= 0.0 for value in dimensions):
         raise PipelineError("Las tres dimensiones deben ser positivas")
@@ -2550,9 +2547,103 @@ def run_pipeline(args: argparse.Namespace) -> Dict[str, object]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Genera una teselacion poliedrica 3D y compara mallas tetraedricas "
-            "producidas por Neper y Gmsh."
+            "Genera una teselacion poliedrica 3D historica o un modelo "
+            "particula-matriz independiente en 2D/3D, con mallado opcional."
         )
+    )
+    parser.add_argument(
+        "--model",
+        choices=("tessellation", "particle-matrix"),
+        default="tessellation",
+        help=(
+            "tessellation conserva el flujo historico; particle-matrix crea "
+            "particulas homoteticas dentro de una unica matriz."
+        ),
+    )
+    parser.add_argument(
+        "--spatial-dimension",
+        choices=(2, 3),
+        type=int,
+        default=3,
+        help="Dimension independiente del modelo particle-matrix (2 o 3).",
+    )
+    parser.add_argument(
+        "--particle-count",
+        type=int,
+        default=None,
+        help="Numero total de particulas; obligatorio en particle-matrix.",
+    )
+    parser.add_argument(
+        "--particle-fraction",
+        type=float,
+        default=0.50,
+        help="Fraccion de area o volumen de particulas (por defecto: 0.50).",
+    )
+    parser.add_argument(
+        "--gradation-file",
+        type=Path,
+        default=None,
+        help="CSV granulometrico; obligatorio en particle-matrix.",
+    )
+    parser.add_argument(
+        "--gradation-tolerance",
+        type=float,
+        default=0.01,
+        help="Error absoluto maximo por clase (por defecto: 0.01).",
+    )
+    parser.add_argument(
+        "--container-attempts",
+        type=int,
+        default=4,
+        help="Candidatos Laguerre del modelo particle-matrix (por defecto: 4).",
+    )
+    parser.add_argument(
+        "--container-strategy",
+        choices=("direct", "continuation"),
+        default="direct",
+        help=(
+            "Estrategia Laguerre: direct conserva la regresion; continuation "
+            "usa objetivos balanceados y warm starts (por defecto: direct)."
+        ),
+    )
+    parser.add_argument(
+        "--continuation-initial-step",
+        type=float,
+        default=0.10,
+        help="Incremento inicial de lambda (por defecto: 0.10).",
+    )
+    parser.add_argument(
+        "--continuation-min-step",
+        type=float,
+        default=0.00625,
+        help="Incremento minimo antes de declarar bloqueo (por defecto: 0.00625).",
+    )
+    parser.add_argument(
+        "--balanced-maximum-scale",
+        type=float,
+        default=0.95,
+        help="Factor homotetico nominal maximo en la etapa balanceada.",
+    )
+    parser.add_argument(
+        "--container-stage-maxiter",
+        type=int,
+        default=10000,
+        help="Iteraciones maximas de Neper por correccion de continuacion.",
+    )
+    parser.add_argument(
+        "--resume-container-search",
+        type=Path,
+        default=None,
+        help=(
+            "Directorio o reporte container_continuation_report.json desde "
+            "el cual reanudar una busqueda compatible."
+        ),
+    )
+    parser.add_argument(
+        "--boundary-policy",
+        choices=("contained",),
+        default="contained",
+        help="Politica exterior de particulas (primera version: contained).",
     )
     parser.add_argument(
         "--dimensions",
@@ -2599,8 +2690,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.05,
         help=(
-            "Limite para (Vmax-Vmin)/Vobjetivo, expresado como fraccion "
-            "(por defecto: 0.05)."
+            "Limite volumetrico historico; en particle-matrix limita el error "
+            "relativo individual de area (2D) o volumen (3D) de los "
+            "contenedores (por defecto: 0.05)."
         ),
     )
     parser.add_argument(

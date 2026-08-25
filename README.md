@@ -1,14 +1,273 @@
-# Teselación 3D lista para probar en FEM
+# Teselaciones y modelo partícula–matriz para FEM
 
 La idea del proyecto es sencilla: llenar un paralelepípedo con granos
 poliedricos arbitrarios, decidir si hace falta mallarlo y revisar que el
 resultado tenga sentido antes de usarlo en un modelo FEM de fractura.
 
-Aquí no se separan fases ni se asignan materiales. Cada grano queda identificado
-como un grupo físico. También se puede reservar una población geométrica con
-tamaños especiales para futuras inclusiones, pero convertirla en una fase FEM,
-asignarle material o crear interfaces cohesivas sigue siendo un proceso
-posterior.
+El modo histórico `tessellation` no separa fases ni asigna materiales: cada
+grano queda identificado como grupo físico. El modo nuevo `particle-matrix` sí
+construye partículas poliédricas reducidas dentro de una única matriz uniforme,
+con interfaces compartidas y grupos listos para asignar propiedades FEM. En
+ninguno de los dos modos se asignan todavía leyes constitutivas, ITZ ni elementos
+cohesivos.
+
+## Modelo partícula–matriz 2D/3D
+
+Este modo interpreta los diámetros del CSV como diámetros equivalentes en
+pulgadas. Los porcentajes se refieren solo a la fase de partículas; la fracción
+global respecto del dominio se fija aparte con `--particle-fraction`. En 2D se
+trabaja con áreas y en 3D con volúmenes. Los dos planes son independientes.
+
+El planificador calcula conteos continuos, reserva al menos una partícula por
+clase, reparte enteros por restos mayores y mejora la solución mediante
+intercambios unitarios con un criterio lexicográfico. Si el error máximo no cabe
+en `--gradation-tolerance`, el comando falla y recomienda aumentar el número de
+partículas; nunca cambia los diámetros ni los porcentajes.
+
+Después, el flujo:
+
+1. calcula automáticamente el lado del cuadrado o cubo para obtener la fracción
+   global solicitada;
+2. genera una celda Laguerre 2D/3D por partícula con objetivos individuales,
+   directamente o mediante una continuación desde capacidades balanceadas;
+3. conserva IDs reproducibles aunque Neper ordene internamente los tamaños
+   durante la inicialización por empaquetamiento;
+4. reduce cada celda respecto de su centroide geométrico con
+   `s=(medida_partícula/medida_celda)^(1/D)`;
+5. escribe una sola región `MATRIX`, una región por partícula y fronteras
+   compartidas sin conservar las interfaces artificiales de los contenedores;
+6. opcionalmente genera triángulos 2D o tetraedros 3D conformantes con Gmsh.
+
+La política exterior de esta versión es `contained`: cada partícula queda
+estrictamente dentro de su contenedor y la matriz alcanza todas las caras del
+espécimen. `PARTICLE_MATRIX_INTERFACE` y el mapa por `particle_id` se conservan
+para añadir una ITZ en una etapa futura.
+
+### CSV granulométrico
+
+El encabezado es exacto y los porcentajes deben sumar 100:
+
+```csv
+diameter_in,particle_volume_percent
+0.0625,10
+0.1250,25
+0.1875,30
+0.2500,20
+0.3750,15
+```
+
+El caso está en `examples/gradation_case_001.csv`. También se incluye
+`examples/gradation_uniform_smoke.csv` para pruebas geométricas pequeñas.
+
+### Caso de referencia 3D, 1000 partículas y sin malla
+
+```bash
+python neper_delaunay.py \
+  --model particle-matrix \
+  --spatial-dimension 3 \
+  --particle-count 1000 \
+  --particle-fraction 0.50 \
+  --gradation-file examples/gradation_case_001.csv \
+  --gradation-tolerance 0.01 \
+  --seed 20260824 \
+  --container-strategy continuation \
+  --continuation-initial-step 0.10 \
+  --continuation-min-step 0.00625 \
+  --balanced-maximum-scale 0.95 \
+  --container-stage-maxiter 10000 \
+  --mesher none \
+  --outdir particle_case_001_3d
+```
+
+El plan determinista produce conteos `[677, 217, 79, 22, 5]`, volumen de
+partículas `0.8991684052 in³` y lado `1.2160656223 in`; estas cifras están
+cubiertas por pruebas unitarias. Con la estrategia de continuación, la puerta
+real alcanzó `lambda=1` en siete etapas, produjo 1000 contenedores válidos y
+cero partículas imposibles. El error máximo de volumen fue `0.0486604`, el RMS
+`0.0128517` y el error relativo del dominio `5.40e-13`. Los factores homotéticos
+quedaron entre `0.781229` y `0.806056`; la geometría final también fue válida.
+
+### Estrategias de contenedor y reanudación
+
+`--container-strategy direct` sigue siendo el valor predeterminado para
+regresión y casos pequeños. `continuation` resuelve primero capacidades
+balanceadas:
+
+```text
+C_bal,i = max(gamma P_i, tau),  gamma = 1 / s_max^D
+```
+
+`tau` se obtiene por *water filling* para conservar exactamente la medida del
+dominio. Después el solver interpola hasta los objetivos estrictos, adapta el
+paso de `lambda`, reutiliza coordenadas y pesos Laguerre y corrige por celda el
+cuadrado de los pesos. Si aparece una degeneración topológica, solo perturba de
+forma determinista las semillas afectadas.
+
+Las opciones principales son:
+
+```text
+--container-strategy {direct,continuation}
+--continuation-initial-step 0.10
+--continuation-min-step 0.00625
+--balanced-maximum-scale 0.95
+--container-stage-maxiter 10000
+--resume-container-search PATH
+```
+
+Una búsqueda interrumpida se reanuda desde un directorio de salida o desde su
+`container_continuation_report.json`. Antes de continuar se vuelven a validar
+el TESS, `.stcell`, los objetivos y la firma del plan; una búsqueda ya completa
+se reutiliza sin repetir sus etapas aceptadas:
+
+```bash
+python neper_delaunay.py \
+  --model particle-matrix \
+  --spatial-dimension 3 \
+  --particle-count 1000 \
+  --particle-fraction 0.50 \
+  --gradation-file examples/gradation_case_001.csv \
+  --gradation-tolerance 0.01 \
+  --seed 20260824 \
+  --container-strategy continuation \
+  --resume-container-search particle_case_001_3d \
+  --mesher none \
+  --outdir particle_case_001_3d_resumed
+```
+
+### Casos mallados pequeños
+
+Una prueba 3D rápida con una sola clase:
+
+```bash
+python neper_delaunay.py \
+  --model particle-matrix \
+  --spatial-dimension 3 \
+  --particle-count 10 \
+  --particle-fraction 0.50 \
+  --gradation-file examples/gradation_uniform_smoke.csv \
+  --mesher gmsh \
+  --outdir particle_smoke_3d
+```
+
+El mismo CSV de referencia alcanza la tolerancia predeterminada en 2D desde el
+caso probado de 50 partículas:
+
+```bash
+python neper_delaunay.py \
+  --model particle-matrix \
+  --spatial-dimension 2 \
+  --particle-count 50 \
+  --particle-fraction 0.50 \
+  --gradation-file examples/gradation_case_001.csv \
+  --gradation-tolerance 0.01 \
+  --mesher gmsh \
+  --outdir particle_case_2d_50
+```
+
+El tamaño automático cumple `h <= diámetro_mínimo/4`; `--mesh-size` permite
+anularlo explícitamente. En `particle-matrix` solo se admiten `--mesher none` y
+`--mesher gmsh`. Las rutas `neper` y `both` se rechazan porque mallarían las
+celdas contenedoras, no las fases reducidas.
+
+### Archivos y grupos del modo nuevo
+
+Los resultados auditables principales son:
+
+- plan: `gradation_input.csv`, `particle_plan.json`,
+  `gradation_report.csv`, `particle_instances.csv` y
+  `particle_container_targets.txt`; `container_target_plan.json` conserva
+  `gamma`, `tau` y los extremos balanceado/estricto, y
+  `particle_container_ids.txt` documenta el reordenamiento reproducible que
+  necesita la inicialización por empaquetamiento;
+- contenedores: `container_tessellation.tess`, `.geo`, `.stcell`,
+  `container_report.json`, `constraint_search_report.json` y, en continuación,
+  `container_continuation_report.json` más un directorio auditable por etapa en
+  `construction/` con objetivos, warm start, log e historial de convergencia;
+- fases: `particle_matrix.geo`, `particle_geometry_report.json` y
+  `physical_groups.json`;
+- malla opcional: `mesh_gmsh.msh`, `.vtu`, `.inp` y
+  `mesh_gmsh_report.json`;
+- síntesis: `summary.json`, con configuración solicitada/derivada, semillas,
+  tiempos, teselación, fases, malla y validez global. También se escribe una
+  síntesis parcial y JSON finito cuando la búsqueda falla de forma controlada.
+
+Los grupos son `MATRIX`, `PARTICLE_CLASS_<class_id>`,
+`PARTICLE_MATRIX_INTERFACE`, `X0`, `X1`, `Y0`, `Y1` y, en 3D, `Z0`, `Z1`.
+El MSH conserva entidades de interfaz; el INP exporta `ELSET` por fase y `NSET`
+para interfaces y fronteras.
+
+### Validaciones y pruebas
+
+Se comprueban el esquema del CSV, los conteos y errores granulométricos, la
+medida del dominio, topología TESS cerrada, centroides interiores, factores
+`0<s<1`, diámetro final, contención, ausencia de solapamientos, matriz positiva,
+fracción global, interfaces y grupos. La malla añade jacobianos, duplicados,
+degeneración, medida por fase, conectividad, componentes, fronteras y calidad.
+
+La suite cotidiana no necesita ejecutar programas externos:
+
+```bash
+.venv/bin/pytest -q
+```
+
+Las puertas reales se habilitan de forma explícita:
+
+```bash
+RUN_PARTICLE_INTEGRATION_TESTS=1 .venv/bin/pytest -q -m integration
+RUN_PARTICLE_SCALING_TESTS=1 .venv/bin/pytest -q -m slow
+RUN_PARTICLE_CONTINUATION_TESTS=1 .venv/bin/pytest -q \
+  tests/test_particle_pipeline.py::test_real_progressive_continuation_gate
+RUN_PARTICLE_1000_TEST=1 .venv/bin/pytest -q \
+  tests/test_particle_pipeline.py::test_real_reference_1000_particle_geometry_without_mesh
+```
+
+Las pruebas de escalamiento dependen del hardware. Una sola región 3D con
+muchas cavidades y una malla controlada por el diámetro mínimo puede consumir
+tiempo y memoria considerables; conviene progresar 10 → 50 → 100 → 250 → 1000
+y reservar el mallado de 1000 partículas para un estudio de costo específico.
+
+### Límites verificados
+
+En este entorno se verificaron con Neper y Gmsh los flujos completos 2D con 50
+partículas, 3D multiclase con 10 y 3D uniforme con 50, además de los casos
+pequeños 2D/3D con y sin malla. La continuación multiclase sin malla alcanzó
+también N=100, N=250 y N=1000. La BRep sintética comprobó una sola matriz y
+adyacencias de interfaz compartidas.
+
+| Puerta real | Neper | Geometría | Gmsh + validación | Malla | Error máx. contenedor |
+|---|---:|---:|---:|---:|---:|
+| 2D, N=50 | 4.32 s | 0.009 s | 0.19 s | 3216 nodos / 6266 triángulos | 0.00110 |
+| 3D, N=10, multiclase | 0.54 s | 0.064 s | 2.00 s | 7939 nodos / 39777 tetraedros | 0.00143 |
+| 3D, N=50, uniforme | 12.17 s | 0.93 s | 2.96 s | 10463 nodos / 56410 tetraedros | 0.00028 |
+| 3D, N=100, multiclase, continuación, sin malla | 21.26 s | 2.11 s | no aplica | no aplica | 0.04934 |
+| 3D, N=250, multiclase, continuación, sin malla | 206.78 s | 7.58 s | no aplica | no aplica | 0.01688 |
+| 3D, N=1000, multiclase, continuación, sin malla | 1011.33 s | 36.51 s | no aplica | no aplica | 0.04866 |
+
+Los tiempos corresponden a este equipo y sirven como registro de escala, no
+como garantía de rendimiento en otro sistema.
+
+La ruta directa de Neper 5.0.0 sigue sin resolver por sí sola la disparidad
+volumétrica 216:1 del caso multiclase N=1000; por eso continúa disponible como
+regresión, pero no es el comando recomendado para esa puerta. La continuación
+reduce inicialmente la relación de capacidades a menos de 26:1 y luego recupera
+los objetivos originales sin cambiar diámetros, porcentajes ni la tolerancia
+solicitada. En las tres puertas multiclase registradas alcanzó `lambda=1`, sin
+celdas inválidas o imposibles, con cruce TESS/`.stcell` válido. El mallado de
+1000 partículas permanece fuera de esta puerta: el resultado verificado usa
+`--mesher none` y valida la BRep, pero no su costo de tetraedrización.
+
+<!-- Registro histórico de la limitación superada por continuation:
+considera esto una restricción física incumplida: no expande partículas, no
+reescalona diámetros y no relaja automáticamente `--max-volume-difference`.
+La geometría 3D uniforme ya está verificada con 50 partículas. Conviene probar
+más regularización o subconjuntos antes de declarar la granulometría multiclase
+3D de 100/250/1000 como soportada; con N=50 esa granulometría ni siquiera puede
+cumplir todavía la tolerancia discreta de 0.01. -->
+
+`--mesher none` valida la topología TESS, su cruce con `.stcell`, la homotecia,
+la contención, los solapamientos y la BRep emitida sin buscar Gmsh. Por diseño,
+solo `--mesher gmsh` confirma además que el kernel de Gmsh abre y malla esa
+geometría.
 
 ## Cómo está hecho
 
