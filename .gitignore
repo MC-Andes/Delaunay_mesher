@@ -9,7 +9,7 @@ test_output/
 *.pyc
 *.pos
 visualizations/
-output/
+
 
 # macOS y editores
 .DS_Store
