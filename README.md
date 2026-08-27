@@ -34,9 +34,11 @@ Después, el flujo:
    durante la inicialización por empaquetamiento;
 4. reduce cada celda respecto de su centroide geométrico con
    `s=(medida_partícula/medida_celda)^(1/D)`;
-5. escribe una sola región `MATRIX`, una región por partícula y fronteras
+5. elimina microaristas y, en 3D, microcaras menores que el umbral físico,
+   reconstruye la envolvente convexa y recupera exactamente la medida objetivo;
+6. escribe una sola región `MATRIX`, una región por partícula y fronteras
    compartidas sin conservar las interfaces artificiales de los contenedores;
-6. opcionalmente genera triángulos 2D o tetraedros 3D conformantes con Gmsh.
+7. opcionalmente genera triángulos 2D o tetraedros 3D conformantes con Gmsh.
 
 La política exterior de esta versión es `contained`: cada partícula queda
 estrictamente dentro de su contenedor y la matriz alcanza todas las caras del
@@ -59,6 +61,26 @@ diameter_in,particle_volume_percent
 El caso está en `examples/gradation_case_001.csv`. También se incluye
 `examples/gradation_uniform_smoke.csv` para pruebas geométricas pequeñas.
 
+### Control de microaristas y microcaras
+
+`--minimum-feature-ratio` fija el tamaño mínimo respecto del menor diámetro de
+la granulometría. Su valor predeterminado `0.05` equivale a `0.003125 in` para
+el CSV de referencia. En 2D se controla cada arista; en 3D se controlan tanto
+las aristas como el diámetro equivalente de cada cara. `0` recupera la
+homotecia sin regularización.
+
+La regularización no elimina partículas, no cambia los cinco diámetros ni la
+fracción partícula/matriz. Solo retira la restricción o el vértice que produce
+el rasgo subresuelto, reconstruye un polígono/poliedro convexo, lo reescala a
+su área/volumen exacto y vuelve a comprobar contención y no solapamiento. Las
+métricas por partícula quedan en `particle_geometry_report.json` y la geometría
+final explícita en `particle_shapes.json`.
+
+Un corte plano exacto de un modelo 3D todavía puede mostrar una sección muy
+pequeña cuando el plano roza una partícula grande. Esa sección rasante no es un
+grano pequeño ni una microcara del modelo; la superficie 3D y
+`particle_shapes.json` conservan el tamaño completo correcto.
+
 ### Caso de referencia 3D, 1000 partículas y sin malla
 
 ```bash
@@ -75,6 +97,7 @@ python neper_delaunay.py \
   --continuation-min-step 0.00625 \
   --balanced-maximum-scale 0.95 \
   --container-stage-maxiter 10000 \
+  --minimum-feature-ratio 0.05 \
   --mesher none \
   --outdir particle_case_001_3d
 ```
@@ -86,6 +109,43 @@ real alcanzó `lambda=1` en siete etapas, produjo 1000 contenedores válidos y
 cero partículas imposibles. El error máximo de volumen fue `0.0486604`, el RMS
 `0.0128517` y el error relativo del dominio `5.40e-13`. Los factores homotéticos
 quedaron entre `0.781229` y `0.806056`; la geometría final también fue válida.
+Con `--minimum-feature-ratio 0.05`, la arista mínima pasó de
+`3.0020e-05 in` a `0.0031304 in` y el diámetro equivalente mínimo de cara de
+`5.5718e-05 in` a `0.0031271 in`. Se regularizaron 663 partículas mediante
+1173 operaciones, sin modificar ningún diámetro, volumen ni la fracción global
+de partículas.
+
+El caso real 2D de 50 partículas usa el mismo umbral `0.003125 in`: su arista
+mínima pasó de `0.0010269 in` a `0.0052784 in`; se regularizaron 3 partículas
+y todas las comprobaciones geométricas siguieron siendo válidas.
+
+### Exportar las visualizaciones corregidas
+
+El exportador 3D escribe vistas completas, de corte, secciones exacta y
+representativa, la teselación previa y archivos con caras poligonales reales
+para ParaView:
+
+```bash
+python scripts/export_particle_visualization.py \
+  --result-dir particle_case_001_3d_corrected_output \
+  --outdir visualizations/n1000_corrected \
+  --render-png
+```
+
+La sección representativa omite únicamente intersecciones rasantes con diámetro
+equivalente menor que la mitad del diámetro de la clase mínima o ancho menor que
+un cuarto de ese diámetro. Es un filtro de presentación; la sección exacta y
+los archivos de ParaView conservan todas las partículas completas.
+
+El equivalente 2D genera la vista simultánea partícula–matriz y la teselación
+anterior a la reducción:
+
+```bash
+python scripts/export_particle_visualization_2d.py \
+  --result-dir particle_case_2d_50_corrected_output \
+  --outdir visualizations/n50_2d_corrected \
+  --render-png
+```
 
 ### Estrategias de contenedor y reanudación
 
@@ -112,6 +172,7 @@ Las opciones principales son:
 --balanced-maximum-scale 0.95
 --container-stage-maxiter 10000
 --resume-container-search PATH
+--minimum-feature-ratio 0.05
 ```
 
 Una búsqueda interrumpida se reanuda desde un directorio de salida o desde su
@@ -183,8 +244,8 @@ Los resultados auditables principales son:
   `container_report.json`, `constraint_search_report.json` y, en continuación,
   `container_continuation_report.json` más un directorio auditable por etapa en
   `construction/` con objetivos, warm start, log e historial de convergencia;
-- fases: `particle_matrix.geo`, `particle_geometry_report.json` y
-  `physical_groups.json`;
+- fases: `particle_matrix.geo`, `particle_geometry_report.json`,
+  `particle_shapes.json` y `physical_groups.json`;
 - malla opcional: `mesh_gmsh.msh`, `.vtu`, `.inp` y
   `mesh_gmsh_report.json`;
 - síntesis: `summary.json`, con configuración solicitada/derivada, semillas,
@@ -201,7 +262,7 @@ para interfaces y fronteras.
 Se comprueban el esquema del CSV, los conteos y errores granulométricos, la
 medida del dominio, topología TESS cerrada, centroides interiores, factores
 `0<s<1`, diámetro final, contención, ausencia de solapamientos, matriz positiva,
-fracción global, interfaces y grupos. La malla añade jacobianos, duplicados,
+fracción global, tamaño mínimo de rasgos, interfaces y grupos. La malla añade jacobianos, duplicados,
 degeneración, medida por fase, conectividad, componentes, fronteras y calidad.
 
 La suite cotidiana no necesita ejecutar programas externos:
@@ -236,12 +297,12 @@ adyacencias de interfaz compartidas.
 
 | Puerta real | Neper | Geometría | Gmsh + validación | Malla | Error máx. contenedor |
 |---|---:|---:|---:|---:|---:|
-| 2D, N=50 | 4.32 s | 0.009 s | 0.19 s | 3216 nodos / 6266 triángulos | 0.00110 |
+| 2D, N=50, regularizado, sin malla | 17.01 s | 0.013 s | no aplica | no aplica | 0.00110 |
 | 3D, N=10, multiclase | 0.54 s | 0.064 s | 2.00 s | 7939 nodos / 39777 tetraedros | 0.00143 |
 | 3D, N=50, uniforme | 12.17 s | 0.93 s | 2.96 s | 10463 nodos / 56410 tetraedros | 0.00028 |
 | 3D, N=100, multiclase, continuación, sin malla | 21.26 s | 2.11 s | no aplica | no aplica | 0.04934 |
 | 3D, N=250, multiclase, continuación, sin malla | 206.78 s | 7.58 s | no aplica | no aplica | 0.01688 |
-| 3D, N=1000, multiclase, continuación, sin malla | 1011.33 s | 36.51 s | no aplica | no aplica | 0.04866 |
+| 3D, N=1000, multiclase, continuación, regularizado, sin malla | 1001.16 s | 409.43 s | no aplica | no aplica | 0.04866 |
 
 Los tiempos corresponden a este equipo y sirven como registro de escala, no
 como garantía de rendimiento en otro sistema.
@@ -548,3 +609,58 @@ propiedades y preparar interfaces o elementos cohesivos si el método los usa.
 Documentación útil: [Neper -T](https://neper.info/doc/neper_t.html),
 [Neper -M](https://neper.info/doc/neper_m.html) y
 [manual de Gmsh](https://gmsh.info/doc/texinfo/gmsh.html).
+
+## Generador externo partícula–matriz
+
+`external_postprocess` implementa el contrato descrito en
+`EXTERNAL_POSTPROCESSING_DESIGN_PLAN.md` como una herramienta separada. No
+añade opciones a `neper_delaunay.py` ni se ejecuta desde el pipeline normal.
+El ejemplo incluye las tablas CA1–CA4, A1–A3, G1–G4, los seis escenarios, tres
+réplicas y todas las decisiones D1–D12 resueltas o registradas explícitamente:
+
+```bash
+.venv/bin/python -m external_postprocess.cli generate-campaign \
+  --config examples/external_campaign.json \
+  --outdir external_campaign_output
+```
+
+La política del ejemplo es `best_discrete` con tolerancia normalizada de 5 %.
+`strict_measure` está disponible y falla antes de crear casos cuando un rango
+es discretamente imposible, como ocurre con los rangos superiores señalados
+en el documento de diseño. La herramienta nunca cambia de política ni reduce
+partículas silenciosamente. Para una campaña 3D hay que cambiar `dimension` a
+`3`, declarar obligatoriamente `box.Lz` y añadir la componente `z` de las
+condiciones de borde.
+
+`stereological_section` es una salida 2D derivada de una población 3D: se
+mantiene `dimension: 2`, se declara `box.Lz`, se muestrea y empaca por volumen,
+y se exporta la intersección convexa con el plano medio `Z=Lz/2`. La fracción y
+granulometría observadas en el plano se reportan, pero no se fuerzan a coincidir
+con la distribución volumétrica original.
+
+Cada caso escribe los archivos del lector externo, auditorías JSON/CSV, un PNG
+y un `preview.vtm` para ParaView. En 2D, la matriz multiconexa usa el nodo `0`
+como separador de bucles; en 3D se conservan IDs firmados de aristas y caras
+para la orientación. Todos los archivos escritos se vuelven a leer y se
+comparan con la topología original antes de aceptar el caso.
+
+El perfil general generado es `single_matrix`. La implementación sin una
+biblioteca booleana externa admite `conforming_partition` únicamente al
+exportar geometrías existentes formadas por rectángulos 2D o cajas 3D alineadas
+con los ejes; otras formas fallan de manera explícita y nunca cambian de perfil.
+
+Para exportar un `particle_shapes.json` existente o un `geometry.json`
+compatible:
+
+```bash
+.venv/bin/python -m external_postprocess.cli export-existing \
+  --result-dir RESULT_DIR \
+  --config materials_and_bc.json \
+  --outdir external_export
+```
+
+La configuración de exportación debe declarar `source_length_unit` (`mm`,
+`cm`, `m` o `in`) y los materiales. Las coordenadas y módulos elásticos se
+convierten de forma auditable a N–mm–MPa. Use `--overwrite` de manera explícita
+para actualizar un directorio no vacío; sin esa opción no se sobrescribe
+contenido existente.

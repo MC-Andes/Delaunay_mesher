@@ -82,6 +82,10 @@ def _validate_arguments(args: argparse.Namespace) -> None:
         raise PipelineError("--balanced-maximum-scale debe pertenecer a (0, 1)")
     if args.container_stage_maxiter < 1:
         raise PipelineError("--container-stage-maxiter debe ser positivo")
+    if not math.isfinite(args.minimum_feature_ratio) or not (
+        0.0 <= args.minimum_feature_ratio < 1.0
+    ):
+        raise PipelineError("--minimum-feature-ratio debe pertenecer a [0, 1)")
     if args.resume_container_search is not None and args.container_strategy != "continuation":
         raise PipelineError(
             "--resume-container-search solo se admite con --container-strategy continuation"
@@ -2089,6 +2093,20 @@ def _geometry_report(
         for error, particle in zip(measure_errors, geometry.particles)
     ]
     fraction_error = abs(geometry.particle_fraction - plan.particle_fraction)
+    feature_tolerance = 1.0e-9
+    minimum_features_valid = all(
+        particle.minimum_edge_length
+        >= particle.minimum_feature_size * (1.0 - feature_tolerance)
+        and (
+            geometry.dimension == 2
+            or (
+                particle.minimum_face_equivalent_diameter is not None
+                and particle.minimum_face_equivalent_diameter
+                >= particle.minimum_feature_size * (1.0 - feature_tolerance)
+            )
+        )
+        for particle in geometry.particles
+    )
     checks = {
         "particle_count": len(geometry.particles) == plan.particle_count,
         "one_particle_per_container": len(
@@ -2110,6 +2128,7 @@ def _geometry_report(
         "single_matrix": brep.matrix_entity_id > 0,
         "positive_matrix_measure": geometry.matrix_measure > 0.0,
         "particle_fraction": fraction_error <= 1e-9,
+        "minimum_features": minimum_features_valid,
         "all_interfaces_identified": actual_interfaces == expected_interfaces,
         "physical_groups": {
             "MATRIX",
@@ -2151,6 +2170,53 @@ def _geometry_report(
         "maximum_diameter_relative_error": max(
             diameter_relative_errors, default=0.0
         ),
+        "feature_regularization": {
+            "enabled": any(
+                particle.minimum_feature_size > 0.0
+                for particle in geometry.particles
+            ),
+            "valid": minimum_features_valid,
+            "regularized_particle_count": sum(
+                particle.feature_regularized for particle in geometry.particles
+            ),
+            "regularization_operation_count": sum(
+                particle.regularization_operation_count for particle in geometry.particles
+            ),
+            "minimum_requested_feature_size_in": min(
+                (particle.minimum_feature_size for particle in geometry.particles),
+                default=0.0,
+            ),
+            "minimum_original_edge_length_in": min(
+                (
+                    particle.original_minimum_edge_length
+                    for particle in geometry.particles
+                ),
+                default=0.0,
+            ),
+            "minimum_final_edge_length_in": min(
+                (particle.minimum_edge_length for particle in geometry.particles),
+                default=0.0,
+            ),
+            "minimum_final_face_equivalent_diameter_in": (
+                min(
+                    particle.minimum_face_equivalent_diameter
+                    for particle in geometry.particles
+                    if particle.minimum_face_equivalent_diameter is not None
+                )
+                if geometry.dimension == 3
+                else None
+            ),
+            "minimum_original_face_equivalent_diameter_in": (
+                min(
+                    particle.original_minimum_face_equivalent_diameter
+                    for particle in geometry.particles
+                    if particle.original_minimum_face_equivalent_diameter
+                    is not None
+                )
+                if geometry.dimension == 3
+                else None
+            ),
+        },
         "interface_entity_count": int(actual_interfaces),
         "particles": [
             {
@@ -2159,11 +2225,33 @@ def _geometry_report(
                 "container_id": particle.container_id,
                 "container_measure": particle.container_measure,
                 "centroid": list(particle.center),
+                "final_centroid": list(particle.final_centroid),
                 "homothety_factor": particle.scale_factor,
                 "target_measure": particle.target_measure,
                 "final_measure": particle.final_measure,
                 "target_equivalent_diameter_in": particle.target_diameter,
                 "final_equivalent_diameter_in": particle.equivalent_diameter,
+                "feature_regularized": particle.feature_regularized,
+                "minimum_feature_size_in": particle.minimum_feature_size,
+                "regularization_operation_count": particle.regularization_operation_count,
+                "original_vertex_count": particle.original_vertex_count,
+                "final_vertex_count": len(particle.vertices),
+                "original_facet_count": particle.original_facet_count,
+                "final_facet_count": (
+                    len(particle.vertices)
+                    if geometry.dimension == 2
+                    else len(particle.facets)
+                ),
+                "original_minimum_edge_length_in": (
+                    particle.original_minimum_edge_length
+                ),
+                "original_minimum_face_equivalent_diameter_in": (
+                    particle.original_minimum_face_equivalent_diameter
+                ),
+                "minimum_edge_length_in": particle.minimum_edge_length,
+                "minimum_face_equivalent_diameter_in": (
+                    particle.minimum_face_equivalent_diameter
+                ),
                 "geometry_entity_id": brep.particle_entity_ids[particle.particle_id],
                 "interface_entity_ids": list(
                     brep.interface_entity_ids[particle.particle_id]
@@ -2172,6 +2260,45 @@ def _geometry_report(
             for particle in geometry.particles
         ],
     }
+
+
+def _write_particle_shapes(
+    path: Path, geometry: ParticleMatrixGeometry
+) -> None:
+    """Serializa la geometria final para visualizadores sin reinterpretar TESS."""
+
+    _json_write(
+        path,
+        {
+            "format_version": 1,
+            "dimension": geometry.dimension,
+            "domain_side": geometry.domain_side,
+            "origin": list(geometry.origin),
+            "particles": [
+                {
+                    "particle_id": particle.particle_id,
+                    "class_id": particle.class_id,
+                    "final_centroid": list(particle.final_centroid),
+                    "vertices": [list(vertex) for vertex in particle.vertices],
+                    "facets": [list(facet) for facet in particle.facets],
+                    "feature_regularized": particle.feature_regularized,
+                    "regularization_operation_count": particle.regularization_operation_count,
+                    "minimum_feature_size_in": particle.minimum_feature_size,
+                    "original_minimum_edge_length_in": (
+                        particle.original_minimum_edge_length
+                    ),
+                    "original_minimum_face_equivalent_diameter_in": (
+                        particle.original_minimum_face_equivalent_diameter
+                    ),
+                    "minimum_edge_length_in": particle.minimum_edge_length,
+                    "minimum_face_equivalent_diameter_in": (
+                        particle.minimum_face_equivalent_diameter
+                    ),
+                }
+                for particle in geometry.particles
+            ],
+        },
+    )
 
 
 def _write_physical_groups(
@@ -2324,6 +2451,7 @@ def run_particle_matrix_pipeline(args: argparse.Namespace) -> Dict[str, object]:
             containers,
             _geometry_targets(plan),
             plan.domain_side_length,
+            minimum_feature_ratio=args.minimum_feature_ratio,
         )
         geometry_mesh_size = (
             float(args.mesh_size)
@@ -2335,6 +2463,7 @@ def run_particle_matrix_pipeline(args: argparse.Namespace) -> Dict[str, object]:
         )
         geometry_report = _geometry_report(plan, geometry, brep)
         _json_write(outdir / "particle_geometry_report.json", geometry_report)
+        _write_particle_shapes(outdir / "particle_shapes.json", geometry)
         _write_physical_groups(outdir / "physical_groups.json", brep, geometry)
         _write_enriched_instances(
             outdir / "particle_instances.csv", plan, geometry, brep
@@ -2387,6 +2516,7 @@ def run_particle_matrix_pipeline(args: argparse.Namespace) -> Dict[str, object]:
                 "continuation_min_step": args.continuation_min_step,
                 "balanced_maximum_scale": args.balanced_maximum_scale,
                 "container_stage_maxiter": args.container_stage_maxiter,
+                "minimum_feature_ratio": args.minimum_feature_ratio,
                 "resume_container_search": str(args.resume_container_search)
                 if args.resume_container_search is not None
                 else None,
@@ -2423,6 +2553,7 @@ def run_particle_matrix_pipeline(args: argparse.Namespace) -> Dict[str, object]:
                 "particle_plan": "particle_plan.json",
                 "container_tessellation": "container_tessellation.tess",
                 "particle_matrix_geometry": "particle_matrix.geo",
+                "particle_shapes": "particle_shapes.json",
                 "mesh": "mesh_gmsh.msh" if mesh_report is not None else None,
             },
         }
@@ -2457,6 +2588,7 @@ def run_particle_matrix_pipeline(args: argparse.Namespace) -> Dict[str, object]:
                 "mesher": args.mesher,
                 "container_strategy": args.container_strategy,
                 "maximum_container_relative_difference": args.max_volume_difference,
+                "minimum_feature_ratio": args.minimum_feature_ratio,
             },
             "derived_configuration": {
                 "domain_side_length": plan.domain_side_length,

@@ -3,11 +3,13 @@
 .venv/
 __pycache__/
 neper_output/
+output/
 test_output/
 *_output/
 *.pyc
 *.pos
 visualizations/
+output/
 
 # macOS y editores
 .DS_Store

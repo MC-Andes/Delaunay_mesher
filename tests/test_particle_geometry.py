@@ -143,6 +143,74 @@ def test_cube_homothety_has_exact_target_volume_and_diameter():
     assert all(point_in_convex_cell(vertex, _cube(1)) for vertex in particle.vertices)
 
 
+def test_feature_regularization_removes_tiny_2d_edge_without_changing_area():
+    container = ConvexCell(
+        1,
+        ((0.0, 0.0), (1.0, 0.0), (1.0, 0.99), (0.99, 1.0), (0.0, 1.0)),
+    )
+    target_area = 0.5
+    diameter = equivalent_diameter(target_area, 2)
+
+    particle = build_homothetic_particle(
+        container,
+        ParticleTarget(1, 1, target_area, target_diameter=diameter),
+        minimum_feature_ratio=0.05,
+    )
+
+    assert particle.feature_regularized
+    assert particle.regularization_operation_count == 1
+    assert len(particle.vertices) == 4
+    assert particle.final_measure == pytest.approx(target_area)
+    assert particle.equivalent_diameter == pytest.approx(diameter)
+    assert particle.minimum_edge_length >= particle.minimum_feature_size
+    assert all(point_in_convex_cell(vertex, container) for vertex in particle.vertices)
+
+
+def test_feature_regularization_removes_tiny_3d_face_without_changing_volume():
+    vertices = (
+        (0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (1.0, 1.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 0.0, 1.0),
+        (1.0, 0.0, 1.0),
+        (0.0, 1.0, 1.0),
+        (0.97, 1.0, 1.0),
+        (1.0, 0.97, 1.0),
+        (1.0, 1.0, 0.97),
+    )
+    facets = (
+        (0, 3, 2, 1),
+        (4, 5, 8, 7, 6),
+        (0, 4, 6, 3),
+        (1, 2, 9, 8, 5),
+        (0, 1, 5, 4),
+        (3, 6, 7, 9, 2),
+        (7, 8, 9),
+    )
+    container = ConvexCell(1, vertices, facets)
+    target_volume = 0.5
+    diameter = equivalent_diameter(target_volume, 3)
+
+    particle = build_homothetic_particle(
+        container,
+        ParticleTarget(1, 1, target_volume, target_diameter=diameter),
+        minimum_feature_ratio=0.05,
+    )
+
+    assert particle.feature_regularized
+    assert particle.regularization_operation_count == 1
+    assert len(particle.facets) == 6
+    assert particle.final_measure == pytest.approx(target_volume)
+    assert particle.equivalent_diameter == pytest.approx(diameter)
+    assert particle.minimum_edge_length >= particle.minimum_feature_size
+    assert (
+        particle.minimum_face_equivalent_diameter
+        >= particle.minimum_feature_size
+    )
+    assert all(point_in_convex_cell(vertex, container) for vertex in particle.vertices)
+
+
 @pytest.mark.parametrize("scale", [1.0e-6, 1.0, 1.0e6])
 def test_geometry_tolerances_are_invariant_under_length_scaling(scale: float):
     square = _square(1, 0.0, 0.0, scale)

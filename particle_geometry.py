@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from itertools import combinations
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
 
@@ -139,6 +140,16 @@ class HomotheticParticle:
     facets: Tuple[Facet, ...]
     final_measure: float
     equivalent_diameter: float
+    final_centroid: Point
+    feature_regularized: bool
+    minimum_feature_size: float
+    regularization_operation_count: int
+    original_vertex_count: int
+    original_facet_count: int
+    original_minimum_edge_length: float
+    original_minimum_face_equivalent_diameter: Optional[float]
+    minimum_edge_length: float
+    minimum_face_equivalent_diameter: Optional[float]
 
     @property
     def dimension(self) -> int:
@@ -146,6 +157,17 @@ class HomotheticParticle:
 
     def as_cell(self) -> ConvexCell:
         return ConvexCell(self.particle_id, self.vertices, self.facets)
+
+
+@dataclass(frozen=True)
+class CellFeatureMetrics:
+    """Tamanos de rasgos que pueden forzar elementos FEM irrelevantes."""
+
+    minimum_edge_length: float
+    minimum_face_area: Optional[float]
+    minimum_face_equivalent_diameter: Optional[float]
+    edge_count: int
+    face_count: int
 
 
 @dataclass(frozen=True)
@@ -468,13 +490,484 @@ def point_in_convex_cell(
     return True
 
 
+def _cell_feature_details(
+    cell: ConvexCell, tolerance: float
+) -> Tuple[CellFeatureMetrics, Tuple[Tuple[float, Tuple[int, ...]], ...], Tuple[float, ...]]:
+    """Devuelve metricas y la incidencia necesaria para simplificar rasgos."""
+
+    if cell.dimension == 2:
+        vertices = _ordered_polygon(cell.vertices, tolerance)
+        edge_lengths = tuple(
+            math.dist(vertices[index], vertices[(index + 1) % len(vertices)])
+            for index in range(len(vertices))
+        )
+        metrics = CellFeatureMetrics(
+            minimum_edge_length=min(edge_lengths),
+            minimum_face_area=None,
+            minimum_face_equivalent_diameter=None,
+            edge_count=len(edge_lengths),
+            face_count=1,
+        )
+        return (
+            metrics,
+            tuple((length, (index,)) for index, length in enumerate(edge_lengths)),
+            (),
+        )
+
+    facets = _normalised_polyhedron_facets(cell, tolerance)
+    edge_faces: Dict[Tuple[int, int], List[int]] = {}
+    for face_index, facet in enumerate(facets):
+        for index, start in enumerate(facet):
+            end = facet[(index + 1) % len(facet)]
+            edge_faces.setdefault((min(start, end), max(start, end)), []).append(
+                face_index
+            )
+    edge_details = tuple(
+        (
+            math.dist(cell.vertices[start], cell.vertices[end]),
+            tuple(face_ids),
+        )
+        for (start, end), face_ids in edge_faces.items()
+    )
+    face_areas = tuple(_norm(_face_area_vector(cell.vertices, facet)) for facet in facets)
+    minimum_face_area = min(face_areas)
+    metrics = CellFeatureMetrics(
+        minimum_edge_length=min(length for length, _ in edge_details),
+        minimum_face_area=minimum_face_area,
+        minimum_face_equivalent_diameter=math.sqrt(
+            4.0 * minimum_face_area / math.pi
+        ),
+        edge_count=len(edge_details),
+        face_count=len(facets),
+    )
+    return metrics, edge_details, face_areas
+
+
+def convex_cell_feature_metrics(
+    cell: ConvexCell, *, tolerance: float = 1.0e-9
+) -> CellFeatureMetrics:
+    """Mide la menor arista y, en 3D, la menor cara del poliedro."""
+
+    if not math.isfinite(tolerance) or tolerance <= 0.0:
+        raise ParticleGeometryError("tolerance debe ser finita y positiva")
+    return _cell_feature_details(cell, tolerance)[0]
+
+
+def _cell_halfspaces(
+    cell: ConvexCell, tolerance: float
+) -> Tuple[Tuple[Point, float], ...]:
+    """Convierte un poligono/poliedro convexo en semiespacios ``n.x <= b``."""
+
+    if cell.dimension == 2:
+        vertices = _ordered_polygon(cell.vertices, tolerance)
+        result: List[Tuple[Point, float]] = []
+        for index, start in enumerate(vertices):
+            end = vertices[(index + 1) % len(vertices)]
+            direction = _sub(end, start)
+            normal_length = math.hypot(direction[0], direction[1])
+            normal = (direction[1] / normal_length, -direction[0] / normal_length)
+            result.append((normal, _dot(normal, start)))
+        return tuple(result)
+
+    result = []
+    for facet in _normalised_polyhedron_facets(cell, tolerance):
+        normal = _face_area_vector(cell.vertices, facet)
+        normal_length = _norm(normal)
+        unit = tuple(value / normal_length for value in normal)
+        result.append((unit, _dot(unit, cell.vertices[facet[0]])))
+    return tuple(result)
+
+
+def _deduplicate_point(
+    points: List[Point], candidate: Point, distance_tolerance: float
+) -> None:
+    if not any(math.dist(point, candidate) <= distance_tolerance for point in points):
+        points.append(candidate)
+
+
+def _cell_from_halfspaces(
+    planes: Sequence[Tuple[Point, float]],
+    *,
+    cell_id: int,
+    dimension: int,
+    scale: float,
+    tolerance: float,
+) -> ConvexCell:
+    """Reconstruye la interseccion acotada de semiespacios en 2D/3D."""
+
+    feasibility_tolerance = max(50.0 * tolerance * scale, 1.0e-12 * scale)
+    duplicate_tolerance = max(10.0 * tolerance * scale, 1.0e-13 * scale)
+    points: List[Point] = []
+    if dimension == 2:
+        for (first_normal, first_b), (second_normal, second_b) in combinations(
+            planes, 2
+        ):
+            determinant = (
+                first_normal[0] * second_normal[1]
+                - first_normal[1] * second_normal[0]
+            )
+            if abs(determinant) <= 1.0e-12:
+                continue
+            candidate = (
+                (first_b * second_normal[1] - first_normal[1] * second_b)
+                / determinant,
+                (first_normal[0] * second_b - first_b * second_normal[0])
+                / determinant,
+            )
+            if all(
+                _dot(normal, candidate) <= bound + feasibility_tolerance
+                for normal, bound in planes
+            ):
+                _deduplicate_point(points, candidate, duplicate_tolerance)
+        if len(points) < 3:
+            raise ParticleGeometryError("La simplificacion 2D dejo una region no acotada")
+        center = _mean(points)
+        ordered = tuple(
+            sorted(
+                points,
+                key=lambda point: math.atan2(
+                    point[1] - center[1], point[0] - center[0]
+                ),
+            )
+        )
+        return ConvexCell(cell_id, ordered)
+
+    for first, second, third in combinations(planes, 3):
+        n1, b1 = first
+        n2, b2 = second
+        n3, b3 = third
+        cross23 = _cross(n2, n3)
+        determinant = _dot(n1, cross23)
+        if abs(determinant) <= 1.0e-12:
+            continue
+        cross31 = _cross(n3, n1)
+        cross12 = _cross(n1, n2)
+        candidate = tuple(
+            (
+                b1 * cross23[axis]
+                + b2 * cross31[axis]
+                + b3 * cross12[axis]
+            )
+            / determinant
+            for axis in range(3)
+        )
+        if all(
+            _dot(normal, candidate) <= bound + feasibility_tolerance
+            for normal, bound in planes
+        ):
+            _deduplicate_point(points, candidate, duplicate_tolerance)
+    if len(points) < 4:
+        raise ParticleGeometryError("La simplificacion 3D dejo una region no acotada")
+
+    facets: List[Facet] = []
+    for normal, bound in planes:
+        indices = [
+            index
+            for index, point in enumerate(points)
+            if abs(_dot(normal, point) - bound) <= feasibility_tolerance
+        ]
+        if len(indices) < 3:
+            continue
+        face_center = _mean(tuple(points[index] for index in indices))
+        reference_axis: Point = (
+            (1.0, 0.0, 0.0)
+            if abs(normal[0]) <= abs(normal[1])
+            and abs(normal[0]) <= abs(normal[2])
+            else (
+                (0.0, 1.0, 0.0)
+                if abs(normal[1]) <= abs(normal[2])
+                else (0.0, 0.0, 1.0)
+            )
+        )
+        first_axis = _cross(reference_axis, normal)
+        first_length = _norm(first_axis)
+        first_axis = tuple(value / first_length for value in first_axis)
+        second_axis = _cross(normal, first_axis)
+        ordered = tuple(
+            sorted(
+                indices,
+                key=lambda index: math.atan2(
+                    _dot(_sub(points[index], face_center), second_axis),
+                    _dot(_sub(points[index], face_center), first_axis),
+                ),
+            )
+        )
+        facets.append(ordered)
+    if len(facets) < 4:
+        raise ParticleGeometryError("La simplificacion 3D no produjo cuatro caras")
+    used = sorted({index for facet in facets for index in facet})
+    remap = {old: new for new, old in enumerate(used)}
+    result = ConvexCell(
+        cell_id,
+        tuple(points[index] for index in used),
+        tuple(tuple(remap[index] for index in facet) for facet in facets),
+    )
+    cell_measure_and_centroid(result, tolerance=tolerance)
+    return result
+
+
+def _rescale_cell_to_measure(
+    cell: ConvexCell,
+    target_measure: float,
+    tolerance: float,
+    *,
+    center: Optional[Point] = None,
+) -> Tuple[ConvexCell, float]:
+    measure, measured_center = cell_measure_and_centroid(cell, tolerance=tolerance)
+    scaling_center = measured_center if center is None else center
+    factor = (target_measure / measure) ** (1.0 / cell.dimension)
+    vertices = tuple(
+        tuple(
+            scaling_center[axis]
+            + factor * (point[axis] - scaling_center[axis])
+            for axis in range(cell.dimension)
+        )
+        for point in cell.vertices
+    )
+    result = ConvexCell(cell.cell_id, vertices, cell.facets)
+    final_measure, _ = cell_measure_and_centroid(result, tolerance=tolerance)
+    if abs(final_measure - target_measure) > tolerance * target_measure:
+        raise ParticleGeometryError("La regularizacion no conservo la medida objetivo")
+    return result, factor
+
+
+def _convex_hull_without_vertex(
+    cell: ConvexCell,
+    vertex_index: int,
+    *,
+    tolerance: float,
+) -> ConvexCell:
+    """Reconstruye la envolvente convexa tras retirar un vertice problematico."""
+
+    points = tuple(
+        point for index, point in enumerate(cell.vertices) if index != vertex_index
+    )
+    if cell.dimension == 2:
+        if len(points) < 3:
+            raise ParticleGeometryError("La simplificacion 2D necesita tres vertices")
+        center = _mean(points)
+        ordered = tuple(
+            sorted(
+                points,
+                key=lambda point: math.atan2(
+                    point[1] - center[1], point[0] - center[0]
+                ),
+            )
+        )
+        return ConvexCell(cell.cell_id, ordered)
+
+    if len(points) < 4:
+        raise ParticleGeometryError("La simplificacion 3D necesita cuatro vertices")
+    scale = _characteristic_length(points)
+    plane_tolerance = max(50.0 * tolerance * scale, 1.0e-12 * scale)
+    planes: List[Tuple[Point, float]] = []
+    for first_index, second_index, third_index in combinations(range(len(points)), 3):
+        first = points[first_index]
+        normal = _cross(
+            _sub(points[second_index], first),
+            _sub(points[third_index], first),
+        )
+        normal_length = _norm(normal)
+        if normal_length <= tolerance * scale * scale:
+            continue
+        signed = tuple(_dot(normal, _sub(point, first)) for point in points)
+        if max(signed) <= plane_tolerance * normal_length:
+            outward = tuple(value / normal_length for value in normal)
+        elif min(signed) >= -plane_tolerance * normal_length:
+            outward = tuple(-value / normal_length for value in normal)
+        else:
+            continue
+        bound = _dot(outward, first)
+        if any(
+            _dot(outward, existing_normal) >= 1.0 - 1.0e-9
+            and abs(bound - existing_bound) <= plane_tolerance
+            for existing_normal, existing_bound in planes
+        ):
+            continue
+        planes.append((outward, bound))
+    if len(planes) < 4:
+        raise ParticleGeometryError("No se pudo reconstruir la envolvente convexa 3D")
+    return _cell_from_halfspaces(
+        planes,
+        cell_id=cell.cell_id,
+        dimension=3,
+        scale=scale,
+        tolerance=tolerance,
+    )
+
+
+def _feature_quality(
+    cell: ConvexCell, threshold: float, tolerance: float
+) -> Tuple[Tuple[int, float], CellFeatureMetrics]:
+    metrics, edges, face_areas = _cell_feature_details(cell, tolerance)
+    ratios = [metrics.minimum_edge_length / threshold]
+    violations = sum(length < threshold for length, _ in edges)
+    if cell.dimension == 3:
+        face_diameters = tuple(
+            math.sqrt(4.0 * area / math.pi) for area in face_areas
+        )
+        ratios.append(min(face_diameters) / threshold)
+        violations += sum(value < threshold for value in face_diameters)
+    return (-violations, min(ratios)), metrics
+
+
+def _regularize_particle_features(
+    particle: ConvexCell,
+    container: ConvexCell,
+    *,
+    target_measure: float,
+    threshold: float,
+    tolerance: float,
+) -> Tuple[ConvexCell, int, CellFeatureMetrics]:
+    """Elimina restricciones causantes de microaristas/microcaras.
+
+    Quitar un semiespacio expande primero el poliedro. Luego se recupera la
+    medida exacta mediante una homotecia respecto de su nuevo centroide y se
+    exige que todos los vertices sigan dentro del contenedor original.
+    """
+
+    current = particle
+    removed = 0
+    _, container_center = cell_measure_and_centroid(
+        container, tolerance=tolerance
+    )
+    while True:
+        current_score, current_metrics = _feature_quality(
+            current, threshold, tolerance
+        )
+        if current_score[0] == 0:
+            return current, removed, current_metrics
+        planes = _cell_halfspaces(current, tolerance)
+        _, edges, face_areas = _cell_feature_details(current, tolerance)
+        candidate_faces: List[int] = []
+        if current.dimension == 2:
+            candidate_faces.extend(
+                face_ids[0]
+                for length, face_ids in sorted(edges, key=lambda item: item[0])
+                if length < threshold
+            )
+        else:
+            candidate_faces.extend(
+                index
+                for index, area in sorted(
+                    enumerate(face_areas), key=lambda item: item[1]
+                )
+                if math.sqrt(4.0 * area / math.pi) < threshold
+            )
+            for length, face_ids in sorted(edges, key=lambda item: item[0]):
+                if length >= threshold:
+                    continue
+                candidate_faces.extend(
+                    sorted(face_ids, key=lambda index: face_areas[index])
+                )
+        unique_candidates = tuple(dict.fromkeys(candidate_faces))
+        best: Optional[Tuple[Tuple[int, float, float], ConvexCell, CellFeatureMetrics]] = None
+        minimum_plane_count = current.dimension + 1
+        for face_index in unique_candidates[:24]:
+            remaining = tuple(
+                plane for index, plane in enumerate(planes) if index != face_index
+            )
+            if len(remaining) < minimum_plane_count:
+                continue
+            try:
+                expanded = _cell_from_halfspaces(
+                    remaining,
+                    cell_id=current.cell_id,
+                    dimension=current.dimension,
+                    scale=_characteristic_length(current.vertices),
+                    tolerance=tolerance,
+                )
+                regularized, resize_factor = _rescale_cell_to_measure(
+                    expanded,
+                    target_measure,
+                    tolerance,
+                    center=container_center,
+                )
+                if not all(
+                    point_in_convex_cell(
+                        vertex, container, tolerance=10.0 * tolerance
+                    )
+                    for vertex in regularized.vertices
+                ):
+                    continue
+                score, metrics = _feature_quality(
+                    regularized, threshold, tolerance
+                )
+            except ParticleGeometryError:
+                continue
+            ranked = (score[0], score[1], -abs(math.log(resize_factor)))
+            if best is None or ranked > best[0]:
+                best = (ranked, regularized, metrics)
+        if best is not None and best[0][:2] > current_score:
+            current = best[1]
+            removed += 1
+            continue
+        violating_vertices: List[int] = []
+        if current.dimension == 2:
+            ordered = _ordered_polygon(current.vertices, tolerance)
+            for index in range(len(ordered)):
+                if (
+                    math.dist(ordered[index], ordered[(index + 1) % len(ordered)])
+                    < threshold
+                ):
+                    violating_vertices.extend((index, (index + 1) % len(ordered)))
+        else:
+            facets = _normalised_polyhedron_facets(current, tolerance)
+            edge_vertices: Dict[Tuple[int, int], None] = {}
+            for face_index, facet in enumerate(facets):
+                if math.sqrt(
+                    4.0 * _norm(_face_area_vector(current.vertices, facet)) / math.pi
+                ) < threshold:
+                    violating_vertices.extend(facet)
+                for index, start in enumerate(facet):
+                    end = facet[(index + 1) % len(facet)]
+                    edge_vertices[(min(start, end), max(start, end))] = None
+            for start, end in edge_vertices:
+                if math.dist(current.vertices[start], current.vertices[end]) < threshold:
+                    violating_vertices.extend((start, end))
+        for vertex_index in tuple(dict.fromkeys(violating_vertices))[:24]:
+            try:
+                reduced = _convex_hull_without_vertex(
+                    current, vertex_index, tolerance=tolerance
+                )
+                regularized, resize_factor = _rescale_cell_to_measure(
+                    reduced,
+                    target_measure,
+                    tolerance,
+                    center=container_center,
+                )
+                if not all(
+                    point_in_convex_cell(
+                        vertex, container, tolerance=10.0 * tolerance
+                    )
+                    for vertex in regularized.vertices
+                ):
+                    continue
+                score, metrics = _feature_quality(
+                    regularized, threshold, tolerance
+                )
+            except ParticleGeometryError:
+                continue
+            ranked = (score[0], score[1], -abs(math.log(resize_factor)))
+            if best is None or ranked > best[0]:
+                best = (ranked, regularized, metrics)
+        if best is None or best[0][:2] <= current_score:
+            raise ParticleGeometryError(
+                f"La particula {particle.cell_id} no pudo alcanzar un rasgo minimo "
+                f"de {threshold:.9g} sin salir de su contenedor"
+            )
+        current = best[1]
+        removed += 1
+
+
 def build_homothetic_particle(
     container: ConvexCell,
     target: ParticleTarget,
     *,
+    minimum_feature_ratio: float = 0.0,
     tolerance: float = 1.0e-9,
 ) -> HomotheticParticle:
-    """Reduce una celda respecto de su centroide y valida medida/contencion."""
+    """Reduce una celda y, opcionalmente, elimina sus rasgos subresolvidos."""
 
     expected_container_id = target.container_id or target.particle_id
     if container.cell_id != expected_container_id:
@@ -484,6 +977,10 @@ def build_homothetic_particle(
         )
     if target.particle_id < 1 or target.class_id < 1:
         raise ParticleGeometryError("particle_id y class_id deben ser positivos")
+    if not math.isfinite(minimum_feature_ratio) or minimum_feature_ratio < 0.0:
+        raise ParticleGeometryError(
+            "minimum_feature_ratio debe ser finito y no negativo"
+        )
     measure, center = cell_measure_and_centroid(container, tolerance=tolerance)
     factor = homothety_factor(target.target_measure, measure, container.dimension)
     vertices = tuple(
@@ -496,6 +993,36 @@ def build_homothetic_particle(
         else _normalised_polyhedron_facets(container, tolerance)
     )
     particle_cell = ConvexCell(target.particle_id, vertices, facets)
+    original_feature_metrics = convex_cell_feature_metrics(
+        particle_cell, tolerance=tolerance
+    )
+    original_vertex_count = len(particle_cell.vertices)
+    original_facet_count = (
+        len(particle_cell.vertices)
+        if particle_cell.dimension == 2
+        else len(particle_cell.facets)
+    )
+    requested_diameter = (
+        float(target.target_diameter)
+        if target.target_diameter is not None
+        else equivalent_diameter(target.target_measure, container.dimension)
+    )
+    minimum_feature_size = minimum_feature_ratio * requested_diameter
+    regularization_operation_count = 0
+    if minimum_feature_size > 0.0:
+        particle_cell, regularization_operation_count, feature_metrics = (
+            _regularize_particle_features(
+                particle_cell,
+                container,
+                target_measure=target.target_measure,
+                threshold=minimum_feature_size,
+                tolerance=tolerance,
+            )
+        )
+    else:
+        feature_metrics = convex_cell_feature_metrics(
+            particle_cell, tolerance=tolerance
+        )
     final_measure, _ = cell_measure_and_centroid(particle_cell, tolerance=tolerance)
     allowed_error = tolerance * target.target_measure
     if abs(final_measure - target.target_measure) > allowed_error:
@@ -520,6 +1047,9 @@ def build_homothetic_particle(
                 f"El diametro equivalente de la particula {target.particle_id} "
                 f"({diameter:.17g}) no coincide con el objetivo ({target.target_diameter:.17g})"
             )
+    _, final_centroid = cell_measure_and_centroid(
+        particle_cell, tolerance=tolerance
+    )
     return HomotheticParticle(
         particle_id=target.particle_id,
         class_id=target.class_id,
@@ -529,10 +1059,26 @@ def build_homothetic_particle(
         container_measure=measure,
         center=center,
         scale_factor=factor,
-        vertices=vertices,
-        facets=facets,
+        vertices=particle_cell.vertices,
+        facets=particle_cell.facets,
         final_measure=final_measure,
         equivalent_diameter=diameter,
+        final_centroid=final_centroid,
+        feature_regularized=regularization_operation_count > 0,
+        minimum_feature_size=minimum_feature_size,
+        regularization_operation_count=regularization_operation_count,
+        original_vertex_count=original_vertex_count,
+        original_facet_count=original_facet_count,
+        original_minimum_edge_length=(
+            original_feature_metrics.minimum_edge_length
+        ),
+        original_minimum_face_equivalent_diameter=(
+            original_feature_metrics.minimum_face_equivalent_diameter
+        ),
+        minimum_edge_length=feature_metrics.minimum_edge_length,
+        minimum_face_equivalent_diameter=(
+            feature_metrics.minimum_face_equivalent_diameter
+        ),
     )
 
 
@@ -653,6 +1199,7 @@ def build_particle_matrix_geometry(
     domain_side: float,
     *,
     origin: Optional[Sequence[float]] = None,
+    minimum_feature_ratio: float = 0.0,
     tolerance: float = 1.0e-9,
 ) -> ParticleMatrixGeometry:
     """Construye y valida todas las particulas y el complemento de matriz."""
@@ -668,6 +1215,10 @@ def build_particle_matrix_geometry(
         raise ParticleGeometryError("Todos los contenedores deben tener la misma dimension")
     if not math.isfinite(domain_side) or domain_side <= 0.0:
         raise ParticleGeometryError("domain_side debe ser finito y positivo")
+    if not math.isfinite(minimum_feature_ratio) or minimum_feature_ratio < 0.0:
+        raise ParticleGeometryError(
+            "minimum_feature_ratio debe ser finito y no negativo"
+        )
     domain_origin = tuple(float(value) for value in (origin or (0.0,) * dimension))
     if len(domain_origin) != dimension or any(
         not math.isfinite(value) for value in domain_origin
@@ -679,6 +1230,15 @@ def build_particle_matrix_geometry(
     particle_ids = {target.particle_id for target in targets}
     if len(particle_ids) != len(targets):
         raise ParticleGeometryError("Los IDs de particula deben ser unicos")
+    reference_diameter = min(
+        (
+            float(target.target_diameter)
+            if target.target_diameter is not None
+            else equivalent_diameter(target.target_measure, dimension)
+        )
+        for target in targets
+    )
+    common_minimum_feature_size = minimum_feature_ratio * reference_diameter
     particles: List[HomotheticParticle] = []
     for target in sorted(targets, key=lambda item: item.particle_id):
         container_id = target.container_id or target.particle_id
@@ -688,7 +1248,17 @@ def build_particle_matrix_geometry(
             )
         particles.append(
             build_homothetic_particle(
-                containers_by_id[container_id], target, tolerance=tolerance
+                containers_by_id[container_id],
+                target,
+                minimum_feature_ratio=(
+                    common_minimum_feature_size
+                    / (
+                        float(target.target_diameter)
+                        if target.target_diameter is not None
+                        else equivalent_diameter(target.target_measure, dimension)
+                    )
+                ),
+                tolerance=tolerance,
             )
         )
     domain_max = tuple(value + domain_side for value in domain_origin)
@@ -1039,6 +1609,7 @@ def write_gmsh_brep(
 
 __all__ = [
     "ConvexCell",
+    "CellFeatureMetrics",
     "GmshBRepResult",
     "HomotheticParticle",
     "ParticleGeometryError",
@@ -1049,6 +1620,7 @@ __all__ = [
     "build_particle_matrix_geometry",
     "cell_measure_and_centroid",
     "convex_cell_from_topology",
+    "convex_cell_feature_metrics",
     "convex_cells_overlap",
     "equivalent_diameter",
     "homothety_factor",

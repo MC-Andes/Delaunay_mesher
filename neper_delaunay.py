@@ -2592,6 +2592,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Error absoluto maximo por clase (por defecto: 0.01).",
     )
     parser.add_argument(
+        "--minimum-feature-ratio",
+        type=float,
+        default=0.05,
+        help=(
+            "Tamano minimo de arista y cara respecto del menor diametro de "
+            "la granulometria; 0 desactiva la regularizacion (por defecto: 0.05)."
+        ),
+    )
+    parser.add_argument(
         "--container-attempts",
         type=int,
         default=4,

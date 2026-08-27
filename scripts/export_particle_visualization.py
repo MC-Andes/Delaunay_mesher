@@ -64,8 +64,22 @@ def _particle_surface_arrays(
     instances = {
         int(item["particle_id"]): item for item in plan["instances"]
     }
+    shapes_path = result_dir / "particle_shapes.json"
+    shapes = None
+    if shapes_path.is_file():
+        shape_document = json.loads(shapes_path.read_text(encoding="utf-8"))
+        if int(shape_document["dimension"]) != 3:
+            raise ValueError("particle_shapes.json no contiene una geometría 3D")
+        shapes = {
+            int(item["particle_id"]): item
+            for item in shape_document["particles"]
+        }
     expected_ids = set(range(1, int(plan["particle_count"]) + 1))
-    if set(topology.cells) != expected_ids or set(instances) != expected_ids:
+    if (
+        set(topology.cells) != expected_ids
+        or set(instances) != expected_ids
+        or (shapes is not None and set(shapes) != expected_ids)
+    ):
         raise ValueError("los IDs de partículas del plan y del TESS no coinciden")
 
     points: List[Tuple[float, float, float]] = []
@@ -79,6 +93,13 @@ def _particle_surface_arrays(
         "container_relative_error": [],
         "container_measure": [],
         "particle_measure": [],
+        "feature_regularized": [],
+        "regularization_operation_count": [],
+        "minimum_feature_size_in": [],
+        "original_minimum_edge_length_in": [],
+        "original_minimum_face_equivalent_diameter_in": [],
+        "minimum_edge_length_in": [],
+        "minimum_face_equivalent_diameter_in": [],
     }
     centers: Dict[int, Tuple[float, ...]] = {}
     for particle_id in range(1, len(instances) + 1):
@@ -95,17 +116,32 @@ def _particle_surface_arrays(
             raise ValueError(f"factor homotético inválido para partícula {particle_id}")
         data = topology.to_convex_cell_data(particle_id)
         center = tuple(float(value) for value in cell.centroid)
-        centers[particle_id] = center
-        offset = len(points)
-        for vertex in data.vertices:
-            points.append(
+        if shapes is not None:
+            shape = shapes[particle_id]
+            particle_vertices = tuple(
+                tuple(float(value) for value in vertex)
+                for vertex in shape["vertices"]
+            )
+            particle_facets = tuple(
+                tuple(int(value) for value in facet)
+                for facet in shape["facets"]
+            )
+            center = tuple(float(value) for value in shape["final_centroid"])
+        else:
+            particle_vertices = tuple(
                 tuple(
-                    center[axis] + scale * (float(vertex[axis]) - center[axis])
+                    center[axis]
+                    + scale * (float(vertex[axis]) - center[axis])
                     for axis in range(3)
                 )
+                for vertex in data.vertices
             )
+            particle_facets = data.facets
+        centers[particle_id] = center
+        offset = len(points)
+        points.extend(particle_vertices)
         particle_triangle_count = 0
-        for facet in data.facets:
+        for facet in particle_facets:
             for index in range(1, len(facet) - 1):
                 triangles.append(
                     (
@@ -125,6 +161,55 @@ def _particle_surface_arrays(
             "container_relative_error": relative_error,
             "container_measure": cell.measure,
             "particle_measure": target_particle_measure,
+            "feature_regularized": float(
+                bool(shape["feature_regularized"]) if shapes is not None else False
+            ),
+            "regularization_operation_count": float(
+                int(shape["regularization_operation_count"])
+                if shapes is not None
+                else 0
+            ),
+            "minimum_feature_size_in": (
+                _finite_float(shape["minimum_feature_size_in"], "minimum_feature_size_in")
+                if shapes is not None
+                else 0.0
+            ),
+            "original_minimum_edge_length_in": (
+                _finite_float(
+                    shape.get(
+                        "original_minimum_edge_length_in",
+                        cell.min_edge_length * scale,
+                    ),
+                    "original_minimum_edge_length_in",
+                )
+                if shapes is not None
+                else 0.0
+            ),
+            "original_minimum_face_equivalent_diameter_in": (
+                _finite_float(
+                    shape.get(
+                        "original_minimum_face_equivalent_diameter_in",
+                        math.sqrt(4.0 * float(cell.min_face_area) / math.pi)
+                        * scale,
+                    ),
+                    "original_minimum_face_equivalent_diameter_in",
+                )
+                if shapes is not None
+                else 0.0
+            ),
+            "minimum_edge_length_in": (
+                _finite_float(shape["minimum_edge_length_in"], "minimum_edge_length_in")
+                if shapes is not None
+                else 0.0
+            ),
+            "minimum_face_equivalent_diameter_in": (
+                _finite_float(
+                    shape["minimum_face_equivalent_diameter_in"],
+                    "minimum_face_equivalent_diameter_in",
+                )
+                if shapes is not None
+                else 0.0
+            ),
         }
         for name, value in per_triangle.items():
             values[name].extend([value] * particle_triangle_count)
@@ -145,6 +230,28 @@ def _particle_surface_arrays(
         ),
         "particle_measure": np.asarray(
             values["particle_measure"], dtype=np.float64
+        ),
+        "feature_regularized": np.asarray(
+            values["feature_regularized"], dtype=np.int32
+        ),
+        "regularization_operation_count": np.asarray(
+            values["regularization_operation_count"], dtype=np.int32
+        ),
+        "minimum_feature_size_in": np.asarray(
+            values["minimum_feature_size_in"], dtype=np.float64
+        ),
+        "original_minimum_edge_length_in": np.asarray(
+            values["original_minimum_edge_length_in"], dtype=np.float64
+        ),
+        "original_minimum_face_equivalent_diameter_in": np.asarray(
+            values["original_minimum_face_equivalent_diameter_in"],
+            dtype=np.float64,
+        ),
+        "minimum_edge_length_in": np.asarray(
+            values["minimum_edge_length_in"], dtype=np.float64
+        ),
+        "minimum_face_equivalent_diameter_in": np.asarray(
+            values["minimum_face_equivalent_diameter_in"], dtype=np.float64
         ),
     }
     return (
@@ -240,6 +347,208 @@ def _write_surface_pair(
     meshio.write(vtu, mesh, binary=True)
     meshio.write(vtk, mesh, binary=True)
     return vtu, vtk
+
+
+def _write_face_preserving_particles(
+    result_dir: Path, outdir: Path
+) -> Tuple[Path, Path, int]:
+    """Exporta caras poligonales reales, sin diagonales de triangulacion."""
+
+    plan = json.loads((result_dir / "particle_plan.json").read_text(encoding="utf-8"))
+    report = json.loads(
+        (result_dir / "particle_geometry_report.json").read_text(encoding="utf-8")
+    )
+    topology = load_tessellation(
+        result_dir / "container_tessellation.tess", tolerance=1.0e-9
+    )
+    instances = {int(item["particle_id"]): item for item in plan["instances"]}
+    reports = {int(item["particle_id"]): item for item in report["particles"]}
+    shape_document = json.loads(
+        (result_dir / "particle_shapes.json").read_text(encoding="utf-8")
+    )
+    shapes = {
+        int(item["particle_id"]): item for item in shape_document["particles"]
+    }
+    points: List[Tuple[float, float, float]] = []
+    polygons: Dict[int, List[Tuple[int, ...]]] = {}
+    names = (
+        "phase_id",
+        "particle_id",
+        "class_id",
+        "diameter_in",
+        "homothety_factor",
+        "container_relative_error",
+        "container_measure",
+        "particle_measure",
+        "feature_regularized",
+        "regularization_operation_count",
+        "minimum_feature_size_in",
+        "original_minimum_edge_length_in",
+        "original_minimum_face_equivalent_diameter_in",
+        "minimum_edge_length_in",
+        "minimum_face_equivalent_diameter_in",
+    )
+    values: Dict[int, Dict[str, List[float]]] = {}
+    for particle_id in range(1, len(instances) + 1):
+        instance = instances[particle_id]
+        particle_report = reports[particle_id]
+        shape = shapes[particle_id]
+        cell = topology.cells[particle_id]
+        target_container = _finite_float(
+            instance["target_container_measure"], "target_container_measure"
+        )
+        offset = len(points)
+        vertices = tuple(
+            tuple(float(value) for value in vertex) for vertex in shape["vertices"]
+        )
+        points.extend(vertices)
+        per_face = {
+            "phase_id": 2.0,
+            "particle_id": float(particle_id),
+            "class_id": float(instance["class_id"]),
+            "diameter_in": _finite_float(instance["diameter_in"], "diameter_in"),
+            "homothety_factor": _finite_float(
+                particle_report["homothety_factor"], "homothety_factor"
+            ),
+            "container_relative_error": abs(cell.measure - target_container)
+            / target_container,
+            "container_measure": cell.measure,
+            "particle_measure": _finite_float(
+                instance["target_particle_measure"], "target_particle_measure"
+            ),
+            "feature_regularized": float(bool(shape["feature_regularized"])),
+            "regularization_operation_count": float(
+                shape["regularization_operation_count"]
+            ),
+            "minimum_feature_size_in": _finite_float(
+                shape["minimum_feature_size_in"], "minimum_feature_size_in"
+            ),
+            "original_minimum_edge_length_in": _finite_float(
+                shape["original_minimum_edge_length_in"],
+                "original_minimum_edge_length_in",
+            ),
+            "original_minimum_face_equivalent_diameter_in": _finite_float(
+                shape["original_minimum_face_equivalent_diameter_in"],
+                "original_minimum_face_equivalent_diameter_in",
+            ),
+            "minimum_edge_length_in": _finite_float(
+                shape["minimum_edge_length_in"], "minimum_edge_length_in"
+            ),
+            "minimum_face_equivalent_diameter_in": _finite_float(
+                shape["minimum_face_equivalent_diameter_in"],
+                "minimum_face_equivalent_diameter_in",
+            ),
+        }
+        for facet in shape["facets"]:
+            polygon = tuple(offset + int(index) for index in facet)
+            count = len(polygon)
+            polygons.setdefault(count, []).append(polygon)
+            group = values.setdefault(count, {name: [] for name in names})
+            for name in names:
+                group[name].append(per_face[name])
+    counts = sorted(polygons)
+    cells = [
+        ("polygon", np.asarray(polygons[count], dtype=np.int32)) for count in counts
+    ]
+    integer_names = {
+        "phase_id",
+        "particle_id",
+        "class_id",
+        "feature_regularized",
+        "regularization_operation_count",
+    }
+    cell_data = {
+        name: [
+            np.asarray(
+                values[count][name],
+                dtype=np.int32 if name in integer_names else np.float64,
+            )
+            for count in counts
+        ]
+        for name in names
+    }
+    mesh = meshio.Mesh(
+        points=np.asarray(points, dtype=np.float64),
+        cells=cells,
+        cell_data=cell_data,
+    )
+    vtu = outdir / "n1000_particles_faces.vtu"
+    vtk = outdir / "n1000_particles_faces.vtk"
+    meshio.write(vtu, mesh, binary=True)
+    meshio.write(vtk, mesh, binary=True)
+    return vtu, vtk, sum(len(items) for items in polygons.values())
+
+
+def _write_face_preserving_containers(
+    result_dir: Path, outdir: Path
+) -> Tuple[Path, Path, int]:
+    plan = json.loads((result_dir / "particle_plan.json").read_text(encoding="utf-8"))
+    topology = load_tessellation(
+        result_dir / "container_tessellation.tess", tolerance=1.0e-9
+    )
+    instances = {int(item["particle_id"]): item for item in plan["instances"]}
+    points: List[Tuple[float, float, float]] = []
+    polygons: Dict[int, List[Tuple[int, ...]]] = {}
+    names = (
+        "particle_id",
+        "class_id",
+        "diameter_in",
+        "container_relative_error",
+        "container_measure",
+        "target_container_measure",
+    )
+    values: Dict[int, Dict[str, List[float]]] = {}
+    for particle_id in range(1, len(instances) + 1):
+        instance = instances[particle_id]
+        cell = topology.cells[particle_id]
+        data = topology.to_convex_cell_data(particle_id)
+        target = _finite_float(
+            instance["target_container_measure"], "target_container_measure"
+        )
+        offset = len(points)
+        points.extend(tuple(float(value) for value in vertex) for vertex in data.vertices)
+        per_face = {
+            "particle_id": float(particle_id),
+            "class_id": float(instance["class_id"]),
+            "diameter_in": _finite_float(instance["diameter_in"], "diameter_in"),
+            "container_relative_error": abs(cell.measure - target) / target,
+            "container_measure": cell.measure,
+            "target_container_measure": target,
+        }
+        for facet in data.facets:
+            polygon = tuple(offset + int(index) for index in facet)
+            count = len(polygon)
+            polygons.setdefault(count, []).append(polygon)
+            group = values.setdefault(count, {name: [] for name in names})
+            for name in names:
+                group[name].append(per_face[name])
+    counts = sorted(polygons)
+    mesh = meshio.Mesh(
+        points=np.asarray(points, dtype=np.float64),
+        cells=[
+            ("polygon", np.asarray(polygons[count], dtype=np.int32))
+            for count in counts
+        ],
+        cell_data={
+            name: [
+                np.asarray(
+                    values[count][name],
+                    dtype=(
+                        np.int32
+                        if name in {"particle_id", "class_id"}
+                        else np.float64
+                    ),
+                )
+                for count in counts
+            ]
+            for name in names
+        },
+    )
+    vtu = outdir / "n1000_tessellation_before_reduction_faces.vtu"
+    vtk = outdir / "n1000_tessellation_before_reduction_faces.vtk"
+    meshio.write(vtu, mesh, binary=True)
+    meshio.write(vtk, mesh, binary=True)
+    return vtu, vtk, sum(len(items) for items in polygons.values())
 
 
 def _write_paraview_files(
@@ -385,6 +694,14 @@ def _section_polygons(
     instances = {
         int(item["particle_id"]): item for item in plan["instances"]
     }
+    shapes = None
+    shapes_path = result_dir / "particle_shapes.json"
+    if reduced and shapes_path.is_file():
+        shape_document = json.loads(shapes_path.read_text(encoding="utf-8"))
+        shapes = {
+            int(item["particle_id"]): item
+            for item in shape_document["particles"]
+        }
     side = _finite_float(plan["domain_side_length"], "domain_side_length")
     plane_z = side / 2.0
     polygons: List[Tuple[int, Tuple[Tuple[float, float], ...]]] = []
@@ -392,7 +709,14 @@ def _section_polygons(
         cell = topology.cells[particle_id]
         data = topology.to_convex_cell_data(particle_id)
         vertices = np.asarray(data.vertices, dtype=np.float64)
-        if reduced:
+        facets = data.facets
+        if shapes is not None:
+            vertices = np.asarray(shapes[particle_id]["vertices"], dtype=np.float64)
+            facets = tuple(
+                tuple(int(value) for value in facet)
+                for facet in shapes[particle_id]["facets"]
+            )
+        elif reduced:
             target = _finite_float(
                 instances[particle_id]["target_particle_measure"],
                 "target_particle_measure",
@@ -401,11 +725,42 @@ def _section_polygons(
             center = np.asarray(cell.centroid, dtype=np.float64)
             vertices = center + scale * (vertices - center)
         polygon = _plane_intersection_polygon(
-            vertices, data.facets, plane_z, side * 1.0e-10
+            vertices, facets, plane_z, side * 1.0e-10
         )
         if polygon:
             polygons.append((int(instances[particle_id]["class_id"]), polygon))
     return polygons, side
+
+
+def _section_equivalent_diameter(
+    polygon: Sequence[Tuple[float, float]],
+) -> float:
+    area = 0.5 * abs(
+        math.fsum(
+            polygon[index][0] * polygon[(index + 1) % len(polygon)][1]
+            - polygon[(index + 1) % len(polygon)][0] * polygon[index][1]
+            for index in range(len(polygon))
+        )
+    )
+    return math.sqrt(4.0 * area / math.pi)
+
+
+def _section_minimum_width(
+    polygon: Sequence[Tuple[float, float]],
+) -> float:
+    widths: List[float] = []
+    for index, start in enumerate(polygon):
+        end = polygon[(index + 1) % len(polygon)]
+        direction = (end[0] - start[0], end[1] - start[1])
+        length = math.hypot(*direction)
+        normal = (-direction[1] / length, direction[0] / length)
+        projections = tuple(_dot_2d(point, normal) for point in polygon)
+        widths.append(max(projections) - min(projections))
+    return min(widths)
+
+
+def _dot_2d(first: Tuple[float, float], second: Tuple[float, float]) -> float:
+    return first[0] * second[0] + first[1] * second[1]
 
 
 def _write_section_scene(
@@ -450,13 +805,18 @@ def _write_section_scene(
             + _pov_vector(color)
             + " } finish { ambient 1 diffuse 0 } }"
         )
-        for first, second in zip(polygon, (*polygon[1:], polygon[0])):
+        polygon_edges = tuple(zip(polygon, (*polygon[1:], polygon[0])))
+        local_edge_radius = min(
+            edge_radius,
+            min(math.dist(first, second) for first, second in polygon_edges) / 10.0,
+        )
+        for first, second in polygon_edges:
             lines.append(
                 "cylinder { "
                 + _pov_vector((first[0], first[1], edge_z))
                 + ", "
                 + _pov_vector((second[0], second[1], edge_z))
-                + f", {edge_radius:.9g} pigment {{ color srgb <0.10,0.12,0.15> }} "
+                + f", {local_edge_radius:.9g} pigment {{ color srgb <0.10,0.12,0.15> }} "
                 + "finish { ambient 1 diffuse 0 } }"
             )
     border_radius = side / 500.0
@@ -633,8 +993,14 @@ def main() -> int:
     result_dir = args.result_dir.expanduser().resolve()
     outdir = args.outdir.expanduser().resolve()
     outdir.mkdir(parents=True, exist_ok=True)
+    geometry_report = json.loads(
+        (result_dir / "particle_geometry_report.json").read_text(encoding="utf-8")
+    )
     points, triangles, values, centers, side = _particle_surface_arrays(result_dir)
     vtu, vtk = _write_paraview_files(outdir, points, triangles, values)
+    face_vtu, face_vtk, face_count = _write_face_preserving_particles(
+        result_dir, outdir
+    )
     container_points, container_triangles, container_values = (
         _container_surface_arrays(result_dir)
     )
@@ -645,8 +1011,11 @@ def main() -> int:
         container_triangles,
         container_values,
     )
+    container_face_vtu, container_face_vtk, container_face_count = (
+        _write_face_preserving_containers(result_dir, outdir)
+    )
     matrix_vtu = _write_matrix_outer_surface(outdir, side)
-    multiblock = _write_multiblock(outdir, matrix_vtu, vtu)
+    multiblock = _write_multiblock(outdir, matrix_vtu, face_vtu)
     scenes = []
     for stem, cutaway, matrix_shell in (
         ("n1000_particles_full", False, False),
@@ -675,9 +1044,28 @@ def main() -> int:
             )
     reduced_section, section_side = _section_polygons(result_dir, reduced=True)
     container_section, _ = _section_polygons(result_dir, reduced=False)
+    plan = json.loads((result_dir / "particle_plan.json").read_text(encoding="utf-8"))
+    minimum_diameter = min(
+        _finite_float(item["diameter_in"], "diameter_in")
+        for item in plan["gradation_classes"]
+    )
+    representative_section_threshold = 0.5 * minimum_diameter
+    representative_section_width = 0.25 * minimum_diameter
+    representative_section = tuple(
+        item
+        for item in reduced_section
+        if _section_equivalent_diameter(item[1])
+        >= representative_section_threshold
+        and _section_minimum_width(item[1]) >= representative_section_width
+    )
     section_scenes = []
     for name, polygons, matrix_visible in (
         ("matrix_and_particles_section", reduced_section, True),
+        (
+            "matrix_and_particles_section_representative",
+            representative_section,
+            True,
+        ),
         ("tessellation_before_reduction_section", container_section, False),
     ):
         scene = outdir / f"n1000_{name}.pov"
@@ -697,17 +1085,34 @@ def main() -> int:
         )
     manifest = {
         "source_result": str(result_dir),
+        "particle_geometry_source": (
+            "particle_shapes.json"
+            if (result_dir / "particle_shapes.json").is_file()
+            else "homothety reconstructed from container_tessellation.tess"
+        ),
+        "feature_regularization": geometry_report.get("feature_regularization"),
+        "representative_section_minimum_equivalent_diameter_in": (
+            representative_section_threshold
+        ),
+        "representative_section_particle_count": len(representative_section),
+        "representative_section_minimum_width_in": representative_section_width,
         "particle_count": len(centers),
         "point_count": len(points),
         "triangle_count": len(triangles),
+        "polygonal_face_count": face_count,
+        "container_polygonal_face_count": container_face_count,
         "domain_side_length_in": side,
         "paraview_files": [
             multiblock.name,
             matrix_vtu.name,
             vtu.name,
             vtk.name,
+            face_vtu.name,
+            face_vtk.name,
             container_vtu.name,
             container_vtk.name,
+            container_face_vtu.name,
+            container_face_vtk.name,
         ],
         "pov_scenes": [path.name for path in (*scenes, *section_scenes)],
         "png_files": [
@@ -720,6 +1125,7 @@ def main() -> int:
         ]
         + [
             "n1000_matrix_and_particles_section.png",
+            "n1000_matrix_and_particles_section_representative.png",
             "n1000_tessellation_before_reduction_section.png",
             neper_png.name,
         ]

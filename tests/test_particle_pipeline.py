@@ -34,6 +34,7 @@ def test_historical_model_defaults_are_unchanged():
     assert args.continuation_min_step == pytest.approx(0.00625)
     assert args.balanced_maximum_scale == pytest.approx(0.95)
     assert args.container_stage_maxiter == 10000
+    assert args.minimum_feature_ratio == pytest.approx(0.05)
     assert args.resume_container_search is None
 
 
@@ -136,6 +137,19 @@ def test_run_pipeline_branches_before_historical_validation(
                 "none",
             ],
             "no puede exceder",
+        ),
+        (
+            [
+                "--particle-count",
+                "10",
+                "--gradation-file",
+                "sizes.csv",
+                "--minimum-feature-ratio",
+                "1",
+                "--mesher",
+                "none",
+            ],
+            "--minimum-feature-ratio",
         ),
         (
             [

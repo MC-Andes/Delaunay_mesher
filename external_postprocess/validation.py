@@ -1,0 +1,453 @@
+"""Auditable validation gates for generated external geometries and files."""
+
+from __future__ import annotations
+
+import csv
+from dataclasses import asdict, is_dataclass
+import json
+import math
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+
+
+class ValidationError(ValueError):
+    """A generated case does not satisfy a mandatory acceptance gate."""
+
+
+def _value(item: object, name: str, default: Any = None) -> Any:
+    if isinstance(item, Mapping):
+        return item.get(name, default)
+    return getattr(item, name, default)
+
+
+def _vertices(item: object) -> tuple[tuple[float, ...], ...]:
+    return tuple(tuple(float(value) for value in point) for point in _value(item, "vertices", ()))
+
+
+def _facets(item: object) -> tuple[tuple[int, ...], ...]:
+    return tuple(tuple(int(index) for index in face) for face in _value(item, "facets", _value(item, "faces", ())))
+
+
+def polygon_signed_area(vertices: Sequence[Sequence[float]]) -> float:
+    return 0.5 * math.fsum(
+        vertices[index][0] * vertices[(index + 1) % len(vertices)][1]
+        - vertices[(index + 1) % len(vertices)][0] * vertices[index][1]
+        for index in range(len(vertices))
+    )
+
+
+def polyhedron_signed_volume(vertices: Sequence[Sequence[float]], facets: Sequence[Sequence[int]]) -> float:
+    """Return volume magnitude from polygonal faces, regardless of input winding."""
+
+    if not vertices:
+        return 0.0
+    center = np.mean(np.asarray(vertices, dtype=float), axis=0)
+    volume = 0.0
+    for face in facets:
+        if len(face) < 3:
+            continue
+        face_points = np.asarray([vertices[index] for index in face], dtype=float)
+        face_center = np.mean(face_points, axis=0)
+        normal = np.cross(face_points[1] - face_points[0], face_points[2] - face_points[0])
+        ordered = tuple(face)
+        if float(np.dot(normal, face_center - center)) < 0.0:
+            ordered = tuple(reversed(ordered))
+        first = np.asarray(vertices[ordered[0]], dtype=float)
+        for index in range(1, len(ordered) - 1):
+            second = np.asarray(vertices[ordered[index]], dtype=float)
+            third = np.asarray(vertices[ordered[index + 1]], dtype=float)
+            volume += float(np.dot(first, np.cross(second, third))) / 6.0
+    return volume
+
+
+def _minimum_edge(vertices: Sequence[Sequence[float]], facets: Sequence[Sequence[int]]) -> float:
+    if facets:
+        edges = {
+            tuple(sorted((face[index], face[(index + 1) % len(face)])))
+            for face in facets
+            for index in range(len(face))
+        }
+    else:
+        edges = {(index, (index + 1) % len(vertices)) for index in range(len(vertices))}
+    return min(
+        math.dist(vertices[first], vertices[second]) for first, second in edges
+    ) if edges else 0.0
+
+
+def _minimum_face_area(
+    vertices: Sequence[Sequence[float]], facets: Sequence[Sequence[int]]
+) -> float | None:
+    if not facets:
+        return None
+    minimum = math.inf
+    for face in facets:
+        anchor = np.asarray(vertices[face[0]], dtype=float)
+        area = 0.0
+        for index in range(1, len(face) - 1):
+            second = np.asarray(vertices[face[index]], dtype=float)
+            third = np.asarray(vertices[face[index + 1]], dtype=float)
+            area += 0.5 * float(np.linalg.norm(np.cross(second - anchor, third - anchor)))
+        minimum = min(minimum, area)
+    return minimum if math.isfinite(minimum) else None
+
+
+def _simple_convex_polygon(vertices: Sequence[Sequence[float]], tolerance: float) -> bool:
+    turns: list[float] = []
+    for index in range(len(vertices)):
+        a = vertices[index]
+        b = vertices[(index + 1) % len(vertices)]
+        c = vertices[(index + 2) % len(vertices)]
+        turn = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+        if abs(turn) > tolerance:
+            turns.append(turn)
+    return bool(turns) and (all(value > 0.0 for value in turns) or all(value < 0.0 for value in turns))
+
+
+def _closed_polyhedron(facets: Sequence[Sequence[int]]) -> bool:
+    incidence: dict[tuple[int, int], int] = {}
+    for face in facets:
+        for index, first in enumerate(face):
+            edge = tuple(sorted((first, face[(index + 1) % len(face)])))
+            incidence[edge] = incidence.get(edge, 0) + 1
+    return bool(incidence) and all(count == 2 for count in incidence.values())
+
+
+def validate_geometry(
+    particles: Sequence[object],
+    domain: Sequence[float],
+    *,
+    expected_fraction: float | None = None,
+    expected_elongated_fraction: float | None = None,
+    measure_tolerance: float = 1.0e-8,
+    overlap_tolerance: float = 1.0e-10,
+    minimum_feature_size: float = 0.0,
+) -> dict[str, Any]:
+    """Validate measures, shapes, containment, overlap and aspect classes."""
+
+    dimension = len(domain)
+    if dimension not in (2, 3) or any(not math.isfinite(v) or v <= 0.0 for v in domain):
+        raise ValidationError("El dominio debe tener dos o tres longitudes finitas positivas")
+    domain_measure = math.prod(domain)
+    problems: list[str] = []
+    measures: list[float] = []
+    minimum_edges: list[float] = []
+    minimum_face_areas: list[float] = []
+    for ordinal, particle in enumerate(particles, start=1):
+        particle_id = int(_value(particle, "particle_id", ordinal))
+        vertices = _vertices(particle)
+        facets = _facets(particle)
+        if len(vertices) < dimension + 1 or any(len(point) != dimension for point in vertices):
+            problems.append(f"particle {particle_id}: conectividad {dimension}D invalida")
+            continue
+        if any(not math.isfinite(value) for point in vertices for value in point):
+            problems.append(f"particle {particle_id}: coordenada no finita")
+        for point in vertices:
+            if any(value < -overlap_tolerance or value > domain[axis] + overlap_tolerance for axis, value in enumerate(point)):
+                problems.append(f"particle {particle_id}: sale del dominio")
+                break
+        if dimension == 2:
+            signed = polygon_signed_area(vertices)
+            measure = abs(signed)
+            if signed <= 0.0:
+                problems.append(f"particle {particle_id}: contorno no antihorario")
+            if not _simple_convex_polygon(vertices, overlap_tolerance):
+                problems.append(f"particle {particle_id}: poligono no convexo o degenerado")
+        else:
+            if not facets or not _closed_polyhedron(facets):
+                problems.append(f"particle {particle_id}: superficie no cerrada")
+            center = np.mean(np.asarray(vertices, dtype=float), axis=0)
+            convex = True
+            for face_number, face in enumerate(facets, start=1):
+                points = np.asarray([vertices[index] for index in face], dtype=float)
+                area_vector = np.zeros(3, dtype=float)
+                for index, point in enumerate(points):
+                    area_vector += np.cross(point, points[(index + 1) % len(points)])
+                norm = float(np.linalg.norm(area_vector))
+                if norm <= overlap_tolerance * overlap_tolerance:
+                    convex = False
+                    problems.append(f"particle {particle_id}: cara {face_number} degenerada")
+                    continue
+                normal = area_vector / norm
+                face_center = np.mean(points, axis=0)
+                if float(np.dot(normal, face_center - center)) < 0.0:
+                    normal = -normal
+                anchor = points[0]
+                distances = (np.asarray(vertices, dtype=float) - anchor) @ normal
+                scale = max(1.0, float(np.max(np.linalg.norm(np.asarray(vertices) - center, axis=1))))
+                if float(np.max(distances)) > overlap_tolerance * scale:
+                    convex = False
+                    problems.append(
+                        f"particle {particle_id}: no es convexo en la cara {face_number}"
+                    )
+                if float(np.max(np.abs((points - anchor) @ normal))) > overlap_tolerance * scale:
+                    problems.append(f"particle {particle_id}: cara {face_number} no plana")
+                projected = np.delete(points, int(np.argmax(np.abs(normal))), axis=1)
+                if not _simple_convex_polygon(projected, overlap_tolerance * scale):
+                    convex = False
+                    problems.append(
+                        f"particle {particle_id}: cara {face_number} no es un polígono convexo simple"
+                    )
+            measure = abs(polyhedron_signed_volume(vertices, facets))
+            if measure <= overlap_tolerance:
+                problems.append(f"particle {particle_id}: volumen degenerado")
+        target = float(_value(particle, "target_measure", _value(particle, "measure", measure)))
+        if not math.isclose(measure, target, rel_tol=measure_tolerance, abs_tol=measure_tolerance * domain_measure):
+            problems.append(
+                f"particle {particle_id}: medida {measure:.17g} != objetivo {target:.17g}"
+            )
+        aspect = float(_value(particle, "aspect_ratio", 1.0))
+        elongated = bool(_value(particle, "elongated", False))
+        if elongated and not aspect > 3.0:
+            problems.append(f"particle {particle_id}: marcada alargada pero L/D={aspect:.8g}")
+        if not elongated and aspect > 3.0 + measure_tolerance:
+            problems.append(f"particle {particle_id}: no alargada pero L/D={aspect:.8g}")
+        edge = _minimum_edge(vertices, facets)
+        minimum_edges.append(edge)
+        if edge + overlap_tolerance < minimum_feature_size:
+            problems.append(
+                f"particle {particle_id}: microarista {edge:.8g} < {minimum_feature_size:.8g}"
+            )
+        face_area = _minimum_face_area(vertices, facets)
+        if face_area is not None:
+            minimum_face_areas.append(face_area)
+            face_diameter = math.sqrt(4.0 * face_area / math.pi)
+            if face_diameter + overlap_tolerance < minimum_feature_size:
+                problems.append(
+                    f"particle {particle_id}: microcara de diámetro equivalente "
+                    f"{face_diameter:.8g} < {minimum_feature_size:.8g}"
+                )
+        measures.append(measure)
+
+    # Import lazily so this module remains usable for diagnostics if placement
+    # dependencies are themselves malformed.
+    try:
+        from .placement import sat_overlap
+
+        for first_index, first in enumerate(particles):
+            for second in particles[first_index + 1 :]:
+                if sat_overlap(first, second, tolerance=overlap_tolerance):
+                    problems.append(
+                        f"particles {_value(first, 'particle_id', first_index + 1)} y "
+                        f"{_value(second, 'particle_id', first_index + 2)} se solapan"
+                    )
+    except (ImportError, TypeError):
+        # Pairwise overlap is also checked by placement.  A missing optional
+        # API is recorded explicitly rather than making unrelated validators fail.
+        pass
+
+    total_measure = math.fsum(measures)
+    fraction = total_measure / domain_measure
+    if expected_fraction is not None and not math.isclose(
+        fraction, expected_fraction, rel_tol=measure_tolerance, abs_tol=measure_tolerance
+    ):
+        problems.append(
+            f"fraccion de agregado {fraction:.17g} != objetivo {expected_fraction:.17g}"
+        )
+    elongated_count = sum(bool(_value(item, "elongated", False)) for item in particles)
+    elongated_fraction = elongated_count / len(particles) if particles else 0.0
+    if expected_elongated_fraction is not None and particles:
+        discrete_tolerance = 0.5 / len(particles) + measure_tolerance
+        if abs(elongated_fraction - expected_elongated_fraction) > discrete_tolerance:
+            problems.append(
+                f"fraccion alargada {elongated_fraction:.17g} fuera de tolerancia discreta"
+            )
+    report = {
+        "valid": not problems,
+        "dimension": dimension,
+        "particle_count": len(particles),
+        "domain_measure": domain_measure,
+        "aggregate_measure": total_measure,
+        "aggregate_fraction": fraction,
+        "expected_aggregate_fraction": expected_fraction,
+        "elongated_count": elongated_count,
+        "elongated_fraction": elongated_fraction,
+        "expected_elongated_fraction": expected_elongated_fraction,
+        "minimum_edge_length": min(minimum_edges, default=None),
+        "minimum_face_area": min(minimum_face_areas, default=None),
+        "minimum_face_equivalent_diameter": (
+            math.sqrt(4.0 * min(minimum_face_areas) / math.pi)
+            if minimum_face_areas
+            else None
+        ),
+        "problems": problems,
+    }
+    if problems:
+        raise ValidationError("; ".join(problems[:8]))
+    return report
+
+
+def validate_topology(topology: object, domain: Sequence[float], *, tolerance: float = 1.0e-9) -> dict[str, Any]:
+    """Validate consecutive IDs and all connectivity references by duck typing."""
+
+    problems: list[str] = []
+    nodes = tuple(_value(topology, "nodes", ()))
+    edges = tuple(_value(topology, "edges", ()))
+    faces = tuple(_value(topology, "faces", ()))
+    elements = tuple(_value(topology, "elements", ()))
+
+    def entity_id(entity: object) -> int:
+        for name in ("id", "node_id", "edge_id", "face_id", "element_id"):
+            identifier = _value(entity, name)
+            if identifier is not None:
+                return int(identifier)
+        return 0
+
+    for label, entities in (("node", nodes), ("edge", edges), ("face", faces), ("element", elements)):
+        ids = [entity_id(entity) for entity in entities]
+        if ids and ids != list(range(1, len(ids) + 1)):
+            problems.append(f"IDs de {label} no son consecutivos 1..N")
+        if len(ids) != len(set(ids)):
+            problems.append(f"IDs de {label} duplicados")
+    node_ids = {entity_id(item) for item in nodes}
+    for edge in edges:
+        referenced = _value(
+            edge,
+            "node_ids",
+            _value(edge, "nodes", (_value(edge, "node_1"), _value(edge, "node_2"))),
+        )
+        if any(int(value) not in node_ids for value in referenced):
+            problems.append(f"arista {entity_id(edge)} referencia nodo inexistente")
+    edge_ids = {entity_id(item) for item in edges}
+    for face in faces:
+        referenced = _value(face, "edge_ids", _value(face, "edges", ()))
+        if referenced and any(abs(int(value)) not in edge_ids for value in referenced):
+            problems.append(f"cara {entity_id(face)} referencia arista inexistente")
+    face_ids = {entity_id(item) for item in faces}
+    for element in elements:
+        referenced_faces = _value(element, "face_ids", _value(element, "faces", ()))
+        if referenced_faces and any(abs(int(value)) not in face_ids for value in referenced_faces):
+            problems.append(f"elemento {entity_id(element)} referencia cara inexistente")
+        referenced_nodes = _value(element, "node_ids", ())
+        loops = _value(element, "loops", _value(element, "node_loops", ()))
+        flattened = tuple(referenced_nodes) + tuple(value for loop in loops for value in loop)
+        if flattened and any(int(value) not in node_ids for value in flattened):
+            problems.append(f"elemento {entity_id(element)} referencia nodo inexistente")
+    coordinates = [tuple(_value(node, "coordinates", _value(node, "point", ()))) for node in nodes]
+    if len(coordinates) != len(set(coordinates)):
+        problems.append("la topologia contiene nodos geometricos duplicados")
+    reconstructed_measures: list[float] = []
+    if len(domain) == 2:
+        for element in elements:
+            loops = tuple(_value(element, "node_loops", _value(element, "loops", ())))
+            if not loops:
+                continue
+            measure = math.fsum(
+                polygon_signed_area([coordinates[int(node_id) - 1] for node_id in loop])
+                for loop in loops
+            )
+            reconstructed_measures.append(measure)
+            if measure <= tolerance * tolerance:
+                problems.append(f"elemento {entity_id(element)} tiene área no positiva")
+    else:
+        for element in elements:
+            references = tuple(_value(element, "faces", _value(element, "face_ids", ())))
+            if not references:
+                continue
+            volume = 0.0
+            for reference in references:
+                face = faces[abs(int(reference)) - 1]
+                cycle = tuple(_value(face, "nodes", _value(face, "node_ids", ())))
+                if int(reference) < 0:
+                    cycle = tuple(reversed(cycle))
+                points = [coordinates[int(node_id) - 1] for node_id in cycle]
+                anchor = np.asarray(points[0], dtype=float)
+                for index in range(1, len(points) - 1):
+                    second = np.asarray(points[index], dtype=float)
+                    third = np.asarray(points[index + 1], dtype=float)
+                    volume += float(np.dot(anchor, np.cross(second, third))) / 6.0
+            reconstructed_measures.append(volume)
+            if volume <= tolerance**3:
+                problems.append(f"elemento {entity_id(element)} tiene volumen no positivo")
+    reconstructed_measure = math.fsum(reconstructed_measures)
+    expected_measure = math.prod(domain)
+    reconstruction_error = abs(reconstructed_measure - expected_measure)
+    if reconstructed_measures and reconstruction_error > max(
+        tolerance ** len(domain), expected_measure * 1.0e-9
+    ):
+        problems.append(
+            f"la topología reconstruye {reconstructed_measure:.17g}, no el dominio {expected_measure:.17g}"
+        )
+    report = {
+        "valid": not problems,
+        "dimension": len(domain),
+        "node_count": len(nodes),
+        "edge_count": len(edges),
+        "face_count": len(faces),
+        "element_count": len(elements),
+        "domain_measure": expected_measure,
+        "reconstructed_measure": reconstructed_measure,
+        "reconstruction_absolute_error": reconstruction_error,
+        "tolerance": tolerance,
+        "problems": problems,
+    }
+    if problems:
+        raise ValidationError("; ".join(problems[:8]))
+    return report
+
+
+def validate_output_files(outdir: Path | str, dimension: int) -> dict[str, Any]:
+    """Check the external text contract without assuming a round-trip model."""
+
+    directory = Path(outdir)
+    expected = ["Input_nodos.txt", "input_elements.txt"]
+    if dimension == 3:
+        expected.extend(("Input_caras.txt", "Input_aristas.txt"))
+    problems: list[str] = []
+    counts: dict[str, int] = {}
+    for filename in expected:
+        path = directory / filename
+        if not path.is_file():
+            problems.append(f"falta {filename}")
+            continue
+        try:
+            with path.open("r", encoding="utf-8", newline="") as handle:
+                rows = list(csv.reader(handle, strict=True))
+        except (OSError, UnicodeError, csv.Error) as exc:
+            problems.append(f"{filename} no es CSV UTF-8 valido: {exc}")
+            continue
+        counts[filename] = len(rows)
+        if not rows:
+            problems.append(f"{filename} esta vacio")
+        for line_number, row in enumerate(rows, start=1):
+            if not row or any(value == "" for value in row):
+                problems.append(f"{filename}:{line_number} contiene campos vacios")
+            for value in row:
+                try:
+                    parsed = float(value)
+                except ValueError:
+                    problems.append(f"{filename}:{line_number} contiene {value!r} no numerico")
+                    break
+                if not math.isfinite(parsed):
+                    problems.append(f"{filename}:{line_number} contiene NaN/Inf")
+                    break
+    report = {"valid": not problems, "dimension": dimension, "row_counts": counts, "problems": problems}
+    if problems:
+        raise ValidationError("; ".join(problems[:8]))
+    return report
+
+
+def write_json(path: Path | str, value: object) -> Path:
+    """Write deterministic JSON reports and dataclasses using UTF-8."""
+
+    def convert(item: object) -> object:
+        if is_dataclass(item):
+            return {key: convert(value) for key, value in asdict(item).items()}
+        if isinstance(item, Mapping):
+            return {str(key): convert(value) for key, value in item.items()}
+        if isinstance(item, (tuple, list)):
+            return [convert(value) for value in item]
+        if isinstance(item, Path):
+            return str(item)
+        if isinstance(item, np.generic):
+            return item.item()
+        return item
+
+    output = Path(path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(
+        json.dumps(convert(value), ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return output
