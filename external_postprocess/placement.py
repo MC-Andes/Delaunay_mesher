@@ -877,7 +877,22 @@ def _inflation_population(
     """
 
     dimension = particles[0].dimension
-    initial_scale = 0.45 if dimension == 3 else 0.35
+    if dimension == 3:
+        full_fraction = float(
+            sum(particle.target_measure for particle in particles)
+            / np.prod(upper - lower)
+        )
+        # Seed near a dilute but spatially meaningful 12 % volume fraction.
+        # A fixed scale of 0.45 seeded a 40 % campaign case at only 3.6 %,
+        # allowing large particles to form clusters that later jammed during
+        # growth.  The bounded fraction-based scale keeps all campaign levels
+        # in the same initial packing regime.
+        initial_scale = min(
+            0.70,
+            max(0.45, (0.12 / max(full_fraction, _EPS)) ** (1.0 / 3.0)),
+        )
+    else:
+        initial_scale = 0.35
     scaled = tuple(
         particle.with_vertices(particle.vertices * initial_scale)
         for particle in particles
