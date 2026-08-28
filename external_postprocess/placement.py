@@ -487,6 +487,20 @@ def _candidate(
     )
 
 
+def _separation_score(
+    candidate: PlacedParticle, placed: Sequence[PlacedParticle]
+) -> float:
+    """Return the minimum normalized bounding-sphere center separation."""
+
+    if not placed:
+        return float("inf")
+    return min(
+        float(np.linalg.norm(candidate._sat_center - existing._sat_center))
+        / max(candidate._sat_radius + existing._sat_radius, _EPS)
+        for existing in placed
+    )
+
+
 def _translate_within(
     particle: PlacedParticle,
     displacement: np.ndarray,
@@ -1305,9 +1319,16 @@ def place_shapes(
         attempts_by_particle: dict[str, int] = {}
         rejections = {"outside": 0, "overlap": 0, "too_large": 0}
         failed_particle: Any = None
-        for particle in ordered:
+        spread_count = min(len(ordered), max(32, int(np.ceil(0.20 * len(ordered)))))
+        for particle_index, particle in enumerate(ordered):
             accepted = False
             particle_attempts = 0
+            best_candidate: PlacedParticle | None = None
+            best_score = -float("inf")
+            valid_candidates = 0
+            valid_candidate_target = (
+                12 if dimension == 3 and particle_index < spread_count else 1
+            )
             for _ in range(options.max_attempts_per_particle):
                 particle_attempts += 1
                 total_attempts += 1
@@ -1333,10 +1354,17 @@ def place_shapes(
                     rejections["overlap"] += 1
                     total_rejections["overlap"] += 1
                     continue
-                placed.append(candidate)
-                spatial.insert(candidate)
+                score = _separation_score(candidate, placed)
+                if score > best_score:
+                    best_candidate = candidate
+                    best_score = score
+                valid_candidates += 1
+                if valid_candidates >= valid_candidate_target:
+                    break
+            if best_candidate is not None:
+                placed.append(best_candidate)
+                spatial.insert(best_candidate)
                 accepted = True
-                break
             attempts_by_particle[str(particle.particle_id)] = particle_attempts
             if not accepted:
                 failed_particle = particle.particle_id
