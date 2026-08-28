@@ -183,7 +183,7 @@ def test_penetration_axis_handles_contained_projection_exactly():
     )
 
 
-def test_pair_projection_stays_parallel_and_shares_by_inverse_diameter():
+def test_pair_projection_stays_parallel_and_shares_by_inverse_volume():
     def placed(particle_id, center, diameter):
         local = np.array(
             [[-0.25, -0.25], [0.25, -0.25], [0.25, 0.25], [-0.25, 0.25]]
@@ -221,8 +221,10 @@ def test_pair_projection_stays_parallel_and_shares_by_inverse_diameter():
     first_shift = moved_first.center - first.center
     second_shift = moved_second.center - second.center
     assert achieved == pytest.approx(1.0)
-    assert np.linalg.norm(first_shift + unit * 0.2) == pytest.approx(0.0, abs=1e-12)
-    assert np.linalg.norm(second_shift - unit * 0.8) == pytest.approx(0.0, abs=1e-12)
+    assert np.linalg.norm(first_shift + unit / 65.0) == pytest.approx(0.0, abs=1e-12)
+    assert np.linalg.norm(second_shift - unit * 64.0 / 65.0) == pytest.approx(
+        0.0, abs=1e-12
+    )
     assert _directional_capacity(
         moved_first, -unit, np.zeros(2), np.full(2, 10.0)
     ) > 0.0

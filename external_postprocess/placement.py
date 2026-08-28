@@ -602,10 +602,11 @@ def _project_pair_apart(
     first_capacity = _directional_capacity(first, -unit, lower, upper)
     second_capacity = _directional_capacity(second, unit, lower, upper)
 
-    # Inverse-diameter mobility lets small grains absorb more of a correction
-    # without freezing the framework formed by the larger grains.
-    first_mobility = 1.0 / max(float(first.diameter), _EPS)
-    second_mobility = 1.0 / max(float(second.diameter), _EPS)
+    # Approximate inverse-mass mobility (mass is proportional to diameter^3)
+    # lets small grains absorb most of a correction without making the
+    # large-grain framework perfectly rigid.
+    first_mobility = 1.0 / max(float(first.diameter) ** 3, _EPS)
+    second_mobility = 1.0 / max(float(second.diameter) ** 3, _EPS)
     first_target = requested * first_mobility / (first_mobility + second_mobility)
     first_distance = min(first_target, first_capacity)
     second_distance = min(requested - first_distance, second_capacity)
@@ -1133,7 +1134,7 @@ def _inflation_population(
                     continue
                 axis, depth = penetration
                 if dimension == 3:
-                    # Share the projection by inverse-diameter mobility.  The
+                    # Share the projection by inverse-volume mobility.  The
                     # smaller particle still moves farther, but the large-grain
                     # framework is no longer completely rigid.  Scalar wall
                     # capacities keep both displacements parallel to the SAT
@@ -1160,8 +1161,7 @@ def _inflation_population(
             rotation_limit = max(64, len(trial) // 10)
             if (
                 dimension == 3
-                and stagnant_sweeps >= 8
-                and stagnant_sweeps % 8 == 0
+                and sweeps_used % 8 == 0
                 and len(colliding) <= rotation_limit
             ):
                 # Translation-only projections can lock faceted particles in
