@@ -487,20 +487,6 @@ def _candidate(
     )
 
 
-def _separation_score(
-    candidate: PlacedParticle, placed: Sequence[PlacedParticle]
-) -> float:
-    """Return the minimum normalized bounding-sphere center separation."""
-
-    if not placed:
-        return float("inf")
-    return min(
-        float(np.linalg.norm(candidate._sat_center - existing._sat_center))
-        / max(candidate._sat_radius + existing._sat_radius, _EPS)
-        for existing in placed
-    )
-
-
 def _translate_within(
     particle: PlacedParticle,
     displacement: np.ndarray,
@@ -956,6 +942,7 @@ def _inflation_population(
     growth_step = 0.01 if dimension == 3 else 0.04
     sweeps_used = 0
     rejected_growth_steps = 0
+    orientation_updates = 0
     last_collision_count: int | None = None
     best_collision_count: int | None = None
 
@@ -1047,6 +1034,42 @@ def _inflation_population(
                         second, correction, lower, upper
                     )
 
+            rotation_limit = max(64, len(trial) // 10)
+            if (
+                dimension == 3
+                and sweeps_used % 8 == 0
+                and len(colliding) <= rotation_limit
+            ):
+                # Translation-only projections can lock faceted particles in
+                # locally interlocking orientations.  Rotate only the smaller
+                # member of each residual contact and keep the proposal solely
+                # when its exact local contact penalty improves.
+                for index in sorted({second for _, second in colliding}):
+                    current_penalty = _local_penalty(
+                        index,
+                        trial[index],
+                        trial,
+                        options.tolerance,
+                        options.clearance,
+                    )
+                    rotated = _rotate_within(
+                        trial[index],
+                        rng,
+                        maximum_angle=0.18,
+                        lower=lower,
+                        upper=upper,
+                        tolerance=options.tolerance,
+                    )
+                    if rotated is not None and _local_penalty(
+                        index,
+                        rotated,
+                        trial,
+                        options.tolerance,
+                        options.clearance,
+                    ) < current_penalty:
+                        trial[index] = rotated
+                        orientation_updates += 1
+
         if resolved:
             population = trial
             scale = target_scale
@@ -1077,6 +1100,7 @@ def _inflation_population(
             "last_collision_count": last_collision_count,
             "best_collision_count": best_collision_count,
             "best_overlaps": final_overlaps,
+            "orientation_updates": orientation_updates,
             "reason": "inflation_budget_exhausted",
         }
     return population, {
@@ -1087,7 +1111,7 @@ def _inflation_population(
         "rejected_growth_steps": rejected_growth_steps,
         "last_collision_count": 0,
         "best_overlaps": 0,
-        "orientation_updates": 0,
+        "orientation_updates": orientation_updates,
         "reason": "inflation_resolved",
     }
 
@@ -1319,16 +1343,9 @@ def place_shapes(
         attempts_by_particle: dict[str, int] = {}
         rejections = {"outside": 0, "overlap": 0, "too_large": 0}
         failed_particle: Any = None
-        spread_count = min(len(ordered), max(32, int(np.ceil(0.20 * len(ordered)))))
-        for particle_index, particle in enumerate(ordered):
+        for particle in ordered:
             accepted = False
             particle_attempts = 0
-            best_candidate: PlacedParticle | None = None
-            best_score = -float("inf")
-            valid_candidates = 0
-            valid_candidate_target = (
-                12 if dimension == 3 and particle_index < spread_count else 1
-            )
             for _ in range(options.max_attempts_per_particle):
                 particle_attempts += 1
                 total_attempts += 1
@@ -1354,17 +1371,10 @@ def place_shapes(
                     rejections["overlap"] += 1
                     total_rejections["overlap"] += 1
                     continue
-                score = _separation_score(candidate, placed)
-                if score > best_score:
-                    best_candidate = candidate
-                    best_score = score
-                valid_candidates += 1
-                if valid_candidates >= valid_candidate_target:
-                    break
-            if best_candidate is not None:
-                placed.append(best_candidate)
-                spatial.insert(best_candidate)
+                placed.append(candidate)
+                spatial.insert(candidate)
                 accepted = True
+                break
             attempts_by_particle[str(particle.particle_id)] = particle_attempts
             if not accepted:
                 failed_particle = particle.particle_id
