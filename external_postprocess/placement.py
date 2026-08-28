@@ -1003,13 +1003,34 @@ def _inflation_population(
                 if penetration is None:
                     continue
                 axis, depth = penetration
-                correction = axis * (0.505 * depth + options.tolerance)
-                trial[first_index] = _translate_within(
-                    first, -correction, lower, upper
-                )
-                trial[second_index] = _translate_within(
-                    second, correction, lower, upper
-                )
+                if dimension == 3:
+                    # Population order is largest-first.  Project the smaller
+                    # particle through the full constraint first, preserving
+                    # the stable framework of large particles.  If a boundary
+                    # clips that move, apply only the unresolved remainder to
+                    # the larger particle in the opposite direction.
+                    requested = depth + options.tolerance
+                    moved_second = _translate_within(
+                        second, axis * requested, lower, upper
+                    )
+                    achieved = max(
+                        0.0,
+                        float(np.dot(moved_second.center - second.center, axis)),
+                    )
+                    trial[second_index] = moved_second
+                    remainder = max(0.0, requested - achieved)
+                    if remainder > options.tolerance:
+                        trial[first_index] = _translate_within(
+                            first, -axis * remainder, lower, upper
+                        )
+                else:
+                    correction = axis * (0.505 * depth + options.tolerance)
+                    trial[first_index] = _translate_within(
+                        first, -correction, lower, upper
+                    )
+                    trial[second_index] = _translate_within(
+                        second, correction, lower, upper
+                    )
 
         if resolved:
             population = trial
