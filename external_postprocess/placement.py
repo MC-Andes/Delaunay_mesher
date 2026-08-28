@@ -983,11 +983,7 @@ def _inflation_population(
                     if best_collision_count is None
                     else min(best_collision_count, len(colliding))
                 )
-            sparse_limit = (
-                max(32, len(trial) // 10)
-                if dimension == 3
-                else max(16, len(trial) // 50)
-            )
+            sparse_limit = max(16, len(trial) // 50)
             if len(colliding) <= sparse_limit:
                 reinserted = _reinsert_colliding(
                     trial, colliding, lower, upper, rng, options
