@@ -991,59 +991,78 @@ def _inflation_population(
             sum(particle.target_measure for particle in particles)
             / np.prod(upper - lower)
         )
-        # Seed at a moderate 20 % volume fraction.  A very dilute seed lets
-        # grains form a loose contact framework that later jams far below the
-        # requested density; random sequential placement is still reliable at
-        # this level and starts continuation from a more uniform arrangement.
-        initial_scale = min(
-            0.85,
-            max(0.55, (0.20 / max(full_fraction, _EPS)) ** (1.0 / 3.0)),
+        # Try the densest reliable random-sequential seed first.  A very dilute
+        # seed lets grains form a loose framework that later jams far below the
+        # requested density.  Deterministic fallbacks retain robustness for a
+        # gradation whose larger grains make the denser seed infeasible.
+        seed_scales = tuple(
+            dict.fromkeys(
+                min(
+                    0.92,
+                    max(0.55, (fraction / max(full_fraction, _EPS)) ** (1.0 / 3.0)),
+                )
+                for fraction in (0.28, 0.24, 0.20)
+            )
         )
     else:
-        initial_scale = 0.35
-    scaled = tuple(
-        particle.with_vertices(particle.vertices * initial_scale)
-        for particle in particles
-    )
-    cell_size = max(
-        float(np.median([particle.diameter for particle in scaled])) * initial_scale,
-        4.0 * options.tolerance,
-        1.0e-9,
-    )
-    population: list[PlacedParticle] = []
-    spatial = _SpatialHash(
-        dimension, cell_size, options.clearance + options.tolerance
-    )
+        seed_scales = (0.35,)
     seed_attempts = 0
-    for particle in scaled:
-        accepted = None
-        for _ in range(max(256, options.max_attempts_per_particle)):
-            seed_attempts += 1
-            candidate = _candidate(particle, lower, upper, rng, options.tolerance)
-            if candidate is None:
-                continue
-            if any(
-                sat_overlap(
-                    candidate,
-                    existing,
-                    tolerance=options.tolerance,
-                    clearance=options.clearance,
+    tried_seed_scales: list[float] = []
+    population: list[PlacedParticle] = []
+    initial_scale = seed_scales[-1]
+    for candidate_scale in seed_scales:
+        initial_scale = candidate_scale
+        tried_seed_scales.append(candidate_scale)
+        scaled = tuple(
+            particle.with_vertices(particle.vertices * initial_scale)
+            for particle in particles
+        )
+        cell_size = max(
+            float(np.median([particle.diameter for particle in scaled]))
+            * initial_scale,
+            4.0 * options.tolerance,
+            1.0e-9,
+        )
+        population = []
+        spatial = _SpatialHash(
+            dimension, cell_size, options.clearance + options.tolerance
+        )
+        for particle in scaled:
+            accepted = None
+            for _ in range(max(256, options.max_attempts_per_particle)):
+                seed_attempts += 1
+                candidate = _candidate(
+                    particle, lower, upper, rng, options.tolerance
                 )
-                for existing in spatial.query(candidate)
-            ):
-                continue
-            accepted = candidate
+                if candidate is None:
+                    continue
+                if any(
+                    sat_overlap(
+                        candidate,
+                        existing,
+                        tolerance=options.tolerance,
+                        clearance=options.clearance,
+                    )
+                    for existing in spatial.query(candidate)
+                ):
+                    continue
+                accepted = candidate
+                break
+            if accepted is None:
+                break
+            population.append(accepted)
+            spatial.insert(accepted)
+        if len(population) == len(scaled):
             break
-        if accepted is None:
-            return None, {
-                "steps_used": 0,
-                "initial_scale": initial_scale,
-                "final_scale": initial_scale,
-                "seed_attempts": seed_attempts,
-                "reason": "dilute_seed_failed",
-            }
-        population.append(accepted)
-        spatial.insert(accepted)
+    else:
+        return None, {
+            "steps_used": 0,
+            "initial_scale": initial_scale,
+            "final_scale": initial_scale,
+            "seed_scales_tried": tried_seed_scales,
+            "seed_attempts": seed_attempts,
+            "reason": "dilute_seed_failed",
+        }
 
     scale = initial_scale
     maximum_sweeps = max(options.relaxation_steps, 1)
@@ -1244,6 +1263,7 @@ def _inflation_population(
             "initial_scale": initial_scale,
             "final_scale": scale,
             "seed_attempts": seed_attempts,
+            "seed_scales_tried": tried_seed_scales,
             "rejected_growth_steps": rejected_growth_steps,
             "last_collision_count": last_collision_count,
             "best_collision_count": best_collision_count,
@@ -1257,6 +1277,7 @@ def _inflation_population(
         "initial_scale": initial_scale,
         "final_scale": 1.0,
         "seed_attempts": seed_attempts,
+        "seed_scales_tried": tried_seed_scales,
         "rejected_growth_steps": rejected_growth_steps,
         "last_collision_count": 0,
         "best_overlaps": 0,
