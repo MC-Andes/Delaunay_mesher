@@ -15,6 +15,37 @@ from .shape_generation import ConvexParticle, polygon_area, polyhedron_volume
 _EPS = 64.0 * np.finfo(float).eps
 
 
+def _unique_unit_directions(vectors: Sequence[np.ndarray]) -> np.ndarray:
+    """Return one unit vector for each numerically distinct line direction.
+
+    Parallel and anti-parallel polyhedron edges generate the same family of
+    SAT edge-cross-edge axes.  Keeping one representative is therefore exact,
+    while avoiding the repeated projections produced by topologically
+    distinct parallel edges (especially in prismatic particles).
+    """
+
+    values = np.asarray(vectors, dtype=float)
+    if values.ndim != 2:
+        raise ValueError("edge directions must be a two-dimensional array")
+    unique: list[np.ndarray] = []
+    parallel_tolerance = 4.0 * _EPS
+    for candidate in values:
+        norm = float(np.linalg.norm(candidate))
+        if norm <= _EPS:
+            continue
+        direction = candidate / norm
+        if any(
+            abs(float(np.dot(direction, previous)))
+            >= 1.0 - parallel_tolerance
+            for previous in unique
+        ):
+            continue
+        unique.append(direction)
+    if not unique:
+        return np.empty((0, values.shape[1]), dtype=float)
+    return np.asarray(unique, dtype=float)
+
+
 class PlacementError(RuntimeError):
     """A deterministic placement search exhausted its configured budget."""
 
@@ -91,7 +122,9 @@ class PlacedParticle:
                 edge_vectors = np.empty((0, 2), dtype=float)
             else:
                 face_axes = np.asarray(_face_axes(vertices, self.facets), dtype=float)
-                edge_vectors = np.asarray(_edge_vectors(vertices, self.facets), dtype=float)
+                edge_vectors = _unique_unit_directions(
+                    _edge_vectors(vertices, self.facets)
+                )
         else:
             face_axes = np.array(self._sat_face_axes, dtype=float, copy=True)
             edge_vectors = np.array(self._sat_edge_vectors, dtype=float, copy=True)
@@ -342,8 +375,8 @@ def sat_overlap(
             return False
         unit_axes = candidate_axes[usable] / norms[usable, None]
         valid_axis_count += len(unit_axes)
-        projection_a = np.einsum("ij,kj->ik", vertices_a, unit_axes, optimize=True)
-        projection_b = np.einsum("ij,kj->ik", vertices_b, unit_axes, optimize=True)
+        projection_a = np.einsum("ij,kj->ik", vertices_a, unit_axes, optimize=False)
+        projection_b = np.einsum("ij,kj->ik", vertices_b, unit_axes, optimize=False)
         overlap_depths = np.minimum(
             np.max(projection_a, axis=0), np.max(projection_b, axis=0)
         ) - np.maximum(np.min(projection_a, axis=0), np.min(projection_b, axis=0))
@@ -405,8 +438,8 @@ def _penetration_axis(
     if not np.any(usable):
         return None
     axes = candidate_axes[usable] / norms[usable, None]
-    projection_a = np.einsum("ij,kj->ik", first.vertices, axes, optimize=True)
-    projection_b = np.einsum("ij,kj->ik", second.vertices, axes, optimize=True)
+    projection_a = np.einsum("ij,kj->ik", first.vertices, axes, optimize=False)
+    projection_b = np.einsum("ij,kj->ik", second.vertices, axes, optimize=False)
     minimum_a = np.min(projection_a, axis=0)
     maximum_a = np.max(projection_a, axis=0)
     minimum_b = np.min(projection_b, axis=0)
@@ -515,6 +548,79 @@ def _translate_within(
         _sat_face_axes=particle._sat_face_axes,
         _sat_edge_vectors=particle._sat_edge_vectors,
     )
+
+
+def _directional_capacity(
+    particle: PlacedParticle,
+    direction: np.ndarray,
+    lower: np.ndarray,
+    upper: np.ndarray,
+) -> float:
+    """Return the largest non-negative translation strictly along ``direction``.
+
+    Component-wise clipping changes the direction of an SAT correction when a
+    particle touches a wall.  Computing the scalar capacity first keeps the
+    applied displacement parallel to the separating axis.
+    """
+
+    unit = np.asarray(direction, dtype=float)
+    norm = float(np.linalg.norm(unit))
+    if norm <= _EPS:
+        return 0.0
+    unit = unit / norm
+    minimum = np.min(particle.vertices, axis=0)
+    maximum = np.max(particle.vertices, axis=0)
+    capacities: list[float] = []
+    for component, lower_bound, upper_bound, shape_minimum, shape_maximum in zip(
+        unit, lower, upper, minimum, maximum
+    ):
+        if component > _EPS:
+            capacities.append(max(0.0, float((upper_bound - shape_maximum) / component)))
+        elif component < -_EPS:
+            capacities.append(max(0.0, float((lower_bound - shape_minimum) / component)))
+    return min(capacities, default=float("inf"))
+
+
+def _project_pair_apart(
+    first: PlacedParticle,
+    second: PlacedParticle,
+    axis: np.ndarray,
+    distance: float,
+    lower: np.ndarray,
+    upper: np.ndarray,
+) -> tuple[PlacedParticle, PlacedParticle, float]:
+    """Move a contacting pair apart along one SAT axis with wall-aware shares."""
+
+    requested = max(0.0, float(distance))
+    if requested == 0.0:
+        return first, second, 0.0
+    unit = np.asarray(axis, dtype=float)
+    norm = float(np.linalg.norm(unit))
+    if norm <= _EPS:
+        return first, second, 0.0
+    unit = unit / norm
+    first_capacity = _directional_capacity(first, -unit, lower, upper)
+    second_capacity = _directional_capacity(second, unit, lower, upper)
+
+    # Inverse-diameter mobility lets small grains absorb more of a correction
+    # without freezing the framework formed by the larger grains.
+    first_mobility = 1.0 / max(float(first.diameter), _EPS)
+    second_mobility = 1.0 / max(float(second.diameter), _EPS)
+    first_target = requested * first_mobility / (first_mobility + second_mobility)
+    first_distance = min(first_target, first_capacity)
+    second_distance = min(requested - first_distance, second_capacity)
+    remainder = requested - first_distance - second_distance
+    if remainder > 0.0:
+        additional_first = min(remainder, max(0.0, first_capacity - first_distance))
+        first_distance += additional_first
+        remainder -= additional_first
+    if remainder > 0.0:
+        additional_second = min(remainder, max(0.0, second_capacity - second_distance))
+        second_distance += additional_second
+
+    moved_first = _translate_within(first, -unit * first_distance, lower, upper)
+    moved_second = _translate_within(second, unit * second_distance, lower, upper)
+    return moved_first, moved_second, first_distance + second_distance
 
 
 def _rotate_within(
@@ -760,7 +866,9 @@ def _resize_placed(
         _sat_center=sat_center,
         _sat_radius=particle._sat_radius * ratio,
         _sat_face_axes=particle._sat_face_axes,
-        _sat_edge_vectors=particle._sat_edge_vectors * ratio,
+        # Cached edge entries are unit line directions, not geometric edge
+        # lengths, so uniform particle inflation leaves them unchanged.
+        _sat_edge_vectors=particle._sat_edge_vectors,
     )
     minimum = np.min(resized.vertices, axis=0)
     maximum = np.max(resized.vertices, axis=0)
@@ -943,6 +1051,7 @@ def _inflation_population(
     sweeps_used = 0
     rejected_growth_steps = 0
     orientation_updates = 0
+    preserved_trial_states = 0
     last_collision_count: int | None = None
     best_collision_count: int | None = None
 
@@ -955,28 +1064,46 @@ def _inflation_population(
         ]
         resolved = False
         best_trial_count: int | None = None
+        best_trial_penalty: tuple[int, float] | None = None
+        best_trial_state: list[PlacedParticle] | None = None
+        stagnant_sweeps = 0
         local_limit = 64 if dimension == 3 else 32
         local_budget = min(local_limit, maximum_sweeps - sweeps_used)
         for _ in range(local_budget):
             candidate_pairs = _aabb_candidate_pairs(
                 trial, options.tolerance, options.clearance
             )
-            colliding = [
-                (first_index, second_index)
-                for first_index, second_index in candidate_pairs
-                if _penetration_axis(
+            collision_details: list[tuple[int, int, float]] = []
+            for first_index, second_index in candidate_pairs:
+                penetration = _penetration_axis(
                     trial[first_index],
                     trial[second_index],
                     options.tolerance,
                     options.clearance,
                 )
-                is not None
+                if penetration is not None:
+                    collision_details.append(
+                        (first_index, second_index, penetration[1])
+                    )
+            colliding = [
+                (first_index, second_index)
+                for first_index, second_index, _ in collision_details
             ]
             last_collision_count = len(colliding)
             if not colliding:
                 resolved = True
                 best_collision_count = 0
                 break
+            trial_penalty = (
+                len(colliding),
+                float(sum(depth for _, _, depth in collision_details)),
+            )
+            if best_trial_penalty is None or trial_penalty < best_trial_penalty:
+                best_trial_penalty = trial_penalty
+                best_trial_state = list(trial)
+                stagnant_sweeps = 0
+            else:
+                stagnant_sweeps += 1
             if best_trial_count is None or len(colliding) < best_trial_count:
                 best_trial_count = len(colliding)
                 best_collision_count = (
@@ -1006,25 +1133,21 @@ def _inflation_population(
                     continue
                 axis, depth = penetration
                 if dimension == 3:
-                    # Population order is largest-first.  Project the smaller
-                    # particle through the full constraint first, preserving
-                    # the stable framework of large particles.  If a boundary
-                    # clips that move, apply only the unresolved remainder to
-                    # the larger particle in the opposite direction.
-                    requested = depth + options.tolerance
-                    moved_second = _translate_within(
-                        second, axis * requested, lower, upper
+                    # Share the projection by inverse-diameter mobility.  The
+                    # smaller particle still moves farther, but the large-grain
+                    # framework is no longer completely rigid.  Scalar wall
+                    # capacities keep both displacements parallel to the SAT
+                    # axis instead of introducing a clipped tangential shift.
+                    moved_first, moved_second, _ = _project_pair_apart(
+                        first,
+                        second,
+                        axis,
+                        depth + options.tolerance,
+                        lower,
+                        upper,
                     )
-                    achieved = max(
-                        0.0,
-                        float(np.dot(moved_second.center - second.center, axis)),
-                    )
+                    trial[first_index] = moved_first
                     trial[second_index] = moved_second
-                    remainder = max(0.0, requested - achieved)
-                    if remainder > options.tolerance:
-                        trial[first_index] = _translate_within(
-                            first, -axis * remainder, lower, upper
-                        )
                 else:
                     correction = axis * (0.505 * depth + options.tolerance)
                     trial[first_index] = _translate_within(
@@ -1037,14 +1160,29 @@ def _inflation_population(
             rotation_limit = max(64, len(trial) // 10)
             if (
                 dimension == 3
-                and sweeps_used % 8 == 0
+                and stagnant_sweeps >= 8
+                and stagnant_sweeps % 8 == 0
                 and len(colliding) <= rotation_limit
             ):
                 # Translation-only projections can lock faceted particles in
-                # locally interlocking orientations.  Rotate only the smaller
-                # member of each residual contact and keep the proposal solely
-                # when its exact local contact penalty improves.
-                for index in sorted({second for _, second in colliding}):
+                # locally interlocking orientations.  Limit exact local tests
+                # to particles in the deepest contacts and rotate only after
+                # several sweeps without an improvement.
+                rotation_candidates: list[int] = []
+                for first_index, second_index, _ in sorted(
+                    collision_details, key=lambda item: item[2], reverse=True
+                ):
+                    for index in (second_index, first_index):
+                        if index not in rotation_candidates:
+                            rotation_candidates.append(index)
+                        if len(rotation_candidates) >= 12:
+                            break
+                    if len(rotation_candidates) >= 12:
+                        break
+                maximum_angle = min(
+                    0.08, max(0.005, 4.0 * growth_step / max(scale, _EPS))
+                )
+                for index in rotation_candidates:
                     current_penalty = _local_penalty(
                         index,
                         trial[index],
@@ -1055,7 +1193,7 @@ def _inflation_population(
                     rotated = _rotate_within(
                         trial[index],
                         rng,
-                        maximum_angle=0.18,
+                        maximum_angle=maximum_angle,
                         lower=lower,
                         upper=upper,
                         tolerance=options.tolerance,
@@ -1076,9 +1214,20 @@ def _inflation_population(
             maximum_growth_step = 0.02 if dimension == 3 else 0.06
             growth_step = min(maximum_growth_step, growth_step * 1.08)
         else:
-            # Preserve the closest state only as a diagnostic; continuation
-            # restarts from the last exactly separated scale with a smaller
-            # increment, so overlaps never accumulate across growth stages.
+            # Preserve useful translations/orientations from the closest
+            # target-scale trial.  Contract it back to the last accepted scale
+            # and adopt it only after an exact no-overlap check.
+            if best_trial_state is not None:
+                contracted = [
+                    _resize_placed(particle, scale / target_scale, lower, upper)
+                    for particle in best_trial_state
+                ]
+                contracted_overlaps, _ = _count_penetrations(
+                    contracted, options.tolerance, options.clearance
+                )
+                if contracted_overlaps == 0:
+                    population = contracted
+                    preserved_trial_states += 1
             last_collision_count = best_trial_count
             rejected_growth_steps += 1
             growth_step *= 0.5
@@ -1101,6 +1250,7 @@ def _inflation_population(
             "best_collision_count": best_collision_count,
             "best_overlaps": final_overlaps,
             "orientation_updates": orientation_updates,
+            "preserved_trial_states": preserved_trial_states,
             "reason": "inflation_budget_exhausted",
         }
     return population, {
@@ -1112,6 +1262,7 @@ def _inflation_population(
         "last_collision_count": 0,
         "best_overlaps": 0,
         "orientation_updates": orientation_updates,
+        "preserved_trial_states": preserved_trial_states,
         "reason": "inflation_resolved",
     }
 

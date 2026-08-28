@@ -1,4 +1,5 @@
 from collections import Counter
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -7,7 +8,11 @@ from external_postprocess.placement import (
     PlacedParticle,
     PlacementError,
     PlacementSettings,
+    _directional_capacity,
+    _edge_vectors,
     _penetration_axis,
+    _project_pair_apart,
+    _resize_placed,
     contains_shape,
     place_shapes,
     sat_overlap,
@@ -178,6 +183,51 @@ def test_penetration_axis_handles_contained_projection_exactly():
     )
 
 
+def test_pair_projection_stays_parallel_and_shares_by_inverse_diameter():
+    def placed(particle_id, center, diameter):
+        local = np.array(
+            [[-0.25, -0.25], [0.25, -0.25], [0.25, 0.25], [-0.25, 0.25]]
+        )
+        vertices = local + np.asarray(center, dtype=float)
+        return PlacedParticle(
+            particle_id=particle_id,
+            class_id=1,
+            size_bin="test",
+            diameter=diameter,
+            target_measure=polygon_area(vertices),
+            elongated=False,
+            target_aspect_ratio=None,
+            center=np.asarray(center, dtype=float),
+            orientation=0.0,
+            vertices=vertices,
+            facets=(),
+            aspect_ratio=1.0,
+            measure=polygon_area(vertices),
+        )
+
+    first = placed("large", [3.0, 3.0], 4.0)
+    second = placed("small", [6.0, 6.0], 1.0)
+    axis = np.array([1.0, 2.0])
+    unit = axis / np.linalg.norm(axis)
+    moved_first, moved_second, achieved = _project_pair_apart(
+        first,
+        second,
+        axis,
+        1.0,
+        np.zeros(2),
+        np.full(2, 10.0),
+    )
+
+    first_shift = moved_first.center - first.center
+    second_shift = moved_second.center - second.center
+    assert achieved == pytest.approx(1.0)
+    assert np.linalg.norm(first_shift + unit * 0.2) == pytest.approx(0.0, abs=1e-12)
+    assert np.linalg.norm(second_shift - unit * 0.8) == pytest.approx(0.0, abs=1e-12)
+    assert _directional_capacity(
+        moved_first, -unit, np.zeros(2), np.full(2, 10.0)
+    ) > 0.0
+
+
 def test_sat_3d_uses_faces_and_edge_cross_axes():
     particle = generate_shape(_sample(1, 8.0, 1.4), 3, 4455, vertex_count=10)
     overlapping = particle.with_vertices(particle.vertices + np.array([0.2, 0.1, -0.1]))
@@ -185,6 +235,132 @@ def test_sat_3d_uses_faces_and_edge_cross_axes():
 
     assert sat_overlap(particle, overlapping)
     assert not sat_overlap(particle, separated)
+
+
+def test_placed_polyhedron_caches_unique_unit_edge_directions_through_resize():
+    particle = generate_shape(
+        _sample("cached-prism", 125.0, 1.2),
+        3,
+        8321,
+        face_count_range=(10, 10),
+    )
+    center = np.array([20.0, 20.0, 20.0])
+    placed = PlacedParticle(
+        particle_id=particle.particle_id,
+        class_id=particle.class_id,
+        size_bin=particle.size_bin,
+        diameter=particle.diameter,
+        target_measure=particle.target_measure,
+        elongated=particle.elongated,
+        target_aspect_ratio=particle.target_aspect_ratio,
+        center=center,
+        orientation=np.eye(3),
+        vertices=particle.vertices + center,
+        facets=particle.facets,
+        aspect_ratio=particle.aspect_ratio,
+        measure=particle.measure,
+    )
+
+    raw_edges = _edge_vectors(placed.vertices, placed.facets)
+    directions = placed._sat_edge_vectors
+    assert len(raw_edges) == 24
+    assert len(directions) == 9
+    np.testing.assert_allclose(np.linalg.norm(directions, axis=1), 1.0, atol=2.0e-15)
+    pairwise_alignment = np.abs(directions @ directions.T)
+    assert np.all(pairwise_alignment[np.triu_indices(len(directions), 1)] < 1.0 - 1.0e-12)
+
+    resized = _resize_placed(
+        placed,
+        1.25,
+        np.zeros(3),
+        np.full(3, 40.0),
+    )
+    np.testing.assert_array_equal(resized._sat_edge_vectors, directions)
+    np.testing.assert_allclose(
+        np.linalg.norm(resized._sat_edge_vectors, axis=1), 1.0, atol=2.0e-15
+    )
+
+
+def test_cached_unique_edge_directions_match_full_edge_sat_and_penetration():
+    first_shape = generate_shape(
+        _sample("first", 125.0, 1.25),
+        3,
+        9101,
+        face_count_range=(10, 10),
+    )
+    second_shape = generate_shape(
+        _sample("second", 110.0, 1.15),
+        3,
+        9102,
+        face_count_range=(9, 9),
+    )
+    rng = np.random.default_rng(9103)
+
+    def random_rotation():
+        matrix, triangular = np.linalg.qr(rng.normal(size=(3, 3)))
+        matrix *= np.sign(np.diag(triangular))[None, :]
+        if np.linalg.det(matrix) < 0.0:
+            matrix[:, 0] *= -1.0
+        return matrix
+
+    def placed(shape, particle_id, rotation, center):
+        return PlacedParticle(
+            particle_id=particle_id,
+            class_id=shape.class_id,
+            size_bin=shape.size_bin,
+            diameter=shape.diameter,
+            target_measure=shape.target_measure,
+            elongated=shape.elongated,
+            target_aspect_ratio=shape.target_aspect_ratio,
+            center=center,
+            orientation=rotation,
+            vertices=shape.vertices @ rotation.T + center,
+            facets=shape.facets,
+            aspect_ratio=shape.aspect_ratio,
+            measure=shape.measure,
+        )
+
+    for sample_index in range(80):
+        first = placed(first_shape, "first", random_rotation(), np.zeros(3))
+        second = placed(
+            second_shape,
+            "second",
+            random_rotation(),
+            rng.uniform(-8.0, 8.0, size=3),
+        )
+        cached_overlap = sat_overlap(first, second, tolerance=1.0e-10)
+        full_edge_overlap = sat_overlap(
+            first,
+            second,
+            facets_first=first.facets,
+            facets_second=second.facets,
+            tolerance=1.0e-10,
+        )
+        assert cached_overlap is full_edge_overlap, sample_index
+
+        raw_first = replace(
+            first,
+            _sat_face_axes=first._sat_face_axes,
+            _sat_edge_vectors=np.asarray(
+                _edge_vectors(first.vertices, first.facets), dtype=float
+            ),
+        )
+        raw_second = replace(
+            second,
+            _sat_face_axes=second._sat_face_axes,
+            _sat_edge_vectors=np.asarray(
+                _edge_vectors(second.vertices, second.facets), dtype=float
+            ),
+        )
+        cached_penetration = _penetration_axis(first, second, 1.0e-10, 0.0)
+        full_edge_penetration = _penetration_axis(
+            raw_first, raw_second, 1.0e-10, 0.0
+        )
+        assert (cached_penetration is None) is (full_edge_penetration is None)
+        if cached_penetration is not None:
+            assert cached_penetration[1] == pytest.approx(
+                full_edge_penetration[1], rel=2.0e-13, abs=2.0e-13
+            )
 
 
 def test_contains_shape_accepts_lengths_bounds_and_mapping():
