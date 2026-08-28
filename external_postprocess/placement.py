@@ -781,9 +781,12 @@ def _reinsert_colliding(
     rng: np.random.Generator,
     options: PlacementSettings,
 ) -> list[PlacedParticle] | None:
-    """Reinsert the smaller member of sparse unresolved contact pairs."""
+    """Reinsert all members of a sparse unresolved contact network."""
 
-    moving = {max(first, second) for first, second in colliding_pairs}
+    if particles[0].dimension == 3:
+        moving = {index for pair in colliding_pairs for index in pair}
+    else:
+        moving = {max(first, second) for first, second in colliding_pairs}
     if not moving:
         return list(particles)
     spans = [
@@ -805,13 +808,19 @@ def _reinsert_colliding(
         center_min = lower - np.min(local, axis=0)
         center_max = upper - np.max(local, axis=0)
         accepted = None
-        for attempt in range(384):
-            if attempt < 192:
+        attempt_limit = 2_048 if particle.dimension == 3 else 384
+        local_attempt_limit = attempt_limit // 2
+        for attempt in range(attempt_limit):
+            if attempt == 0:
+                target_center = particle.center
+            elif attempt < local_attempt_limit:
                 direction = rng.normal(size=particle.dimension)
                 norm = float(np.linalg.norm(direction))
                 if norm <= _EPS:
                     continue
-                radius = particle.diameter * (0.05 + 0.95 * attempt / 191.0)
+                radius = particle.diameter * (
+                    0.02 + 1.48 * attempt / max(1, local_attempt_limit - 1)
+                )
                 target_center = np.minimum(
                     np.maximum(
                         particle.center + direction * (radius / norm), center_min
@@ -823,6 +832,17 @@ def _reinsert_colliding(
             candidate = _translate_within(
                 particle, target_center - particle.center, lower, upper
             )
+            if attempt and attempt % 4 == 0:
+                rotated = _rotate_within(
+                    candidate,
+                    rng,
+                    maximum_angle=min(pi, 0.12 + attempt / attempt_limit),
+                    lower=lower,
+                    upper=upper,
+                    tolerance=options.tolerance,
+                )
+                if rotated is not None:
+                    candidate = rotated
             if any(
                 sat_overlap(
                     candidate,
@@ -919,7 +939,8 @@ def _inflation_population(
         ]
         resolved = False
         best_trial_count: int | None = None
-        local_budget = min(32, maximum_sweeps - sweeps_used)
+        local_limit = 128 if dimension == 3 else 32
+        local_budget = min(local_limit, maximum_sweeps - sweeps_used)
         for _ in range(local_budget):
             candidate_pairs = _aabb_candidate_pairs(
                 trial, options.tolerance, options.clearance
@@ -986,7 +1007,9 @@ def _inflation_population(
             last_collision_count = best_trial_count
             rejected_growth_steps += 1
             growth_step *= 0.5
-            if growth_step < 2.5e-4:
+            if dimension == 3:
+                growth_step = max(2.5e-4, growth_step)
+            elif growth_step < 2.5e-4:
                 break
 
     final_overlaps, _ = _count_penetrations(
