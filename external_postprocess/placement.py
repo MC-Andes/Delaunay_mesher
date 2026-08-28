@@ -939,7 +939,7 @@ def _inflation_population(
 
     scale = initial_scale
     maximum_sweeps = max(options.relaxation_steps, 1)
-    growth_step = 0.04
+    growth_step = 0.01 if dimension == 3 else 0.04
     sweeps_used = 0
     rejected_growth_steps = 0
     last_collision_count: int | None = None
@@ -954,7 +954,7 @@ def _inflation_population(
         ]
         resolved = False
         best_trial_count: int | None = None
-        local_limit = 128 if dimension == 3 else 32
+        local_limit = 64 if dimension == 3 else 32
         local_budget = min(local_limit, maximum_sweeps - sweeps_used)
         for _ in range(local_budget):
             candidate_pairs = _aabb_candidate_pairs(
@@ -1014,7 +1014,8 @@ def _inflation_population(
         if resolved:
             population = trial
             scale = target_scale
-            growth_step = min(0.06, growth_step * 1.08)
+            maximum_growth_step = 0.02 if dimension == 3 else 0.06
+            growth_step = min(maximum_growth_step, growth_step * 1.08)
         else:
             # Preserve the closest state only as a diagnostic; continuation
             # restarts from the last exactly separated scale with a smaller
@@ -1023,7 +1024,7 @@ def _inflation_population(
             rejected_growth_steps += 1
             growth_step *= 0.5
             if dimension == 3:
-                growth_step = max(2.5e-4, growth_step)
+                growth_step = max(1.0e-4, growth_step)
             elif growth_step < 2.5e-4:
                 break
 
