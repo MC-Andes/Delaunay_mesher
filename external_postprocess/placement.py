@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import product
 from math import pi
 from typing import Any, Mapping, Sequence
 
@@ -56,6 +57,10 @@ class PlacedParticle:
     facets: tuple[tuple[int, ...], ...]
     aspect_ratio: float
     measure: float
+    _sat_center: np.ndarray | None = field(default=None, repr=False, compare=False)
+    _sat_radius: float | None = field(default=None, repr=False, compare=False)
+    _sat_face_axes: np.ndarray | None = field(default=None, repr=False, compare=False)
+    _sat_edge_vectors: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         center = np.array(self.center, dtype=float, copy=True)
@@ -71,6 +76,31 @@ class PlacedParticle:
             orientation = np.array(self.orientation, dtype=float, copy=True)
             orientation.setflags(write=False)
             object.__setattr__(self, "orientation", orientation)
+        if self._sat_center is None:
+            sat_center = np.mean(vertices, axis=0)
+        else:
+            sat_center = np.array(self._sat_center, dtype=float, copy=True)
+        sat_radius = (
+            float(np.max(np.linalg.norm(vertices - sat_center, axis=1)))
+            if self._sat_radius is None
+            else float(self._sat_radius)
+        )
+        if self._sat_face_axes is None or self._sat_edge_vectors is None:
+            if vertices.shape[1] == 2:
+                face_axes = np.asarray(_polygon_axes(vertices), dtype=float)
+                edge_vectors = np.empty((0, 2), dtype=float)
+            else:
+                face_axes = np.asarray(_face_axes(vertices, self.facets), dtype=float)
+                edge_vectors = np.asarray(_edge_vectors(vertices, self.facets), dtype=float)
+        else:
+            face_axes = np.array(self._sat_face_axes, dtype=float, copy=True)
+            edge_vectors = np.array(self._sat_edge_vectors, dtype=float, copy=True)
+        for array in (sat_center, face_axes, edge_vectors):
+            array.setflags(write=False)
+        object.__setattr__(self, "_sat_center", sat_center)
+        object.__setattr__(self, "_sat_radius", sat_radius)
+        object.__setattr__(self, "_sat_face_axes", face_axes)
+        object.__setattr__(self, "_sat_edge_vectors", edge_vectors)
 
     @property
     def dimension(self) -> int:
@@ -93,6 +123,40 @@ class PlacementResult:
     @property
     def placed_particles(self) -> tuple[PlacedParticle, ...]:
         return self.particles
+
+
+class _SpatialHash:
+    """Deterministic AABB grid used as a conservative SAT broad phase."""
+
+    def __init__(self, dimension: int, cell_size: float, padding: float) -> None:
+        self.dimension = dimension
+        self.cell_size = max(float(cell_size), _EPS)
+        self.padding = max(float(padding), 0.0)
+        self._buckets: dict[tuple[int, ...], list[tuple[int, PlacedParticle]]] = {}
+        self._next_ordinal = 0
+
+    def _keys(self, particle: PlacedParticle):
+        minimum = np.floor(
+            (np.min(particle.vertices, axis=0) - self.padding) / self.cell_size
+        ).astype(int)
+        maximum = np.floor(
+            (np.max(particle.vertices, axis=0) + self.padding) / self.cell_size
+        ).astype(int)
+        ranges = [range(int(minimum[axis]), int(maximum[axis]) + 1) for axis in range(self.dimension)]
+        return product(*ranges)
+
+    def insert(self, particle: PlacedParticle) -> None:
+        entry = (self._next_ordinal, particle)
+        self._next_ordinal += 1
+        for key in self._keys(particle):
+            self._buckets.setdefault(key, []).append(entry)
+
+    def query(self, particle: PlacedParticle) -> tuple[PlacedParticle, ...]:
+        found: dict[int, PlacedParticle] = {}
+        for key in self._keys(particle):
+            for ordinal, existing in self._buckets.get(key, ()):
+                found.setdefault(ordinal, existing)
+        return tuple(found[index] for index in sorted(found))
 
 
 def _geometry(shape: Any) -> tuple[np.ndarray, tuple[tuple[int, ...], ...]]:
@@ -220,10 +284,16 @@ def sat_overlap(
     vertices_b, stored_facets_b = _geometry(second)
     if vertices_a.shape[1] != vertices_b.shape[1]:
         raise ValueError("both shapes must have the same dimension")
-    center_a = np.mean(vertices_a, axis=0)
-    center_b = np.mean(vertices_b, axis=0)
-    radius_a = float(np.max(np.linalg.norm(vertices_a - center_a, axis=1)))
-    radius_b = float(np.max(np.linalg.norm(vertices_b - center_b, axis=1)))
+    cached_a = isinstance(first, PlacedParticle) and facets_first is None
+    cached_b = isinstance(second, PlacedParticle) and facets_second is None
+    center_a = first._sat_center if cached_a else np.mean(vertices_a, axis=0)
+    center_b = second._sat_center if cached_b else np.mean(vertices_b, axis=0)
+    radius_a = first._sat_radius if cached_a else float(
+        np.max(np.linalg.norm(vertices_a - center_a, axis=1))
+    )
+    radius_b = second._sat_radius if cached_b else float(
+        np.max(np.linalg.norm(vertices_b - center_b, axis=1))
+    )
     center_distance = float(np.linalg.norm(center_b - center_a))
     broadphase_limit = radius_a + radius_b + clearance
     if touching_is_overlap:
@@ -233,31 +303,58 @@ def sat_overlap(
         return False
     dimension = vertices_a.shape[1]
     if dimension == 2:
-        axes = _polygon_axes(vertices_a) + _polygon_axes(vertices_b)
+        axes = np.vstack(
+            (
+                first._sat_face_axes if cached_a else _polygon_axes(vertices_a),
+                second._sat_face_axes if cached_b else _polygon_axes(vertices_b),
+            )
+        )
+        edge_cross_axes = np.empty((0, 2), dtype=float)
     else:
         faces_a = tuple(tuple(face) for face in (facets_first if facets_first is not None else stored_facets_a))
         faces_b = tuple(tuple(face) for face in (facets_second if facets_second is not None else stored_facets_b))
         if not faces_a or not faces_b:
             raise ValueError("3-D SAT requires facets for both polyhedra")
-        edges_a = _edge_vectors(vertices_a, faces_a)
-        edges_b = _edge_vectors(vertices_b, faces_b)
-        axes = _face_axes(vertices_a, faces_a) + _face_axes(vertices_b, faces_b)
-        axes.extend(np.cross(edge_a, edge_b) for edge_a in edges_a for edge_b in edges_b)
-    unit_axes = _unique_unit_axes(axes, tolerance)
-    if not unit_axes:
-        raise ValueError("could not construct separating axes from degenerate geometry")
-    required_gap = clearance
-    for axis in unit_axes:
-        projection_a = vertices_a @ axis
-        projection_b = vertices_b @ axis
-        overlap_depth = min(float(np.max(projection_a)), float(np.max(projection_b))) - max(
-            float(np.min(projection_a)), float(np.min(projection_b))
+        edges_a = first._sat_edge_vectors if cached_a else np.asarray(
+            _edge_vectors(vertices_a, faces_a), dtype=float
         )
-        if touching_is_overlap:
-            if overlap_depth < -required_gap - tolerance:
-                return False
-        elif overlap_depth <= -required_gap + tolerance:
+        edges_b = second._sat_edge_vectors if cached_b else np.asarray(
+            _edge_vectors(vertices_b, faces_b), dtype=float
+        )
+        axes = np.vstack(
+            (
+                first._sat_face_axes if cached_a else _face_axes(vertices_a, faces_a),
+                second._sat_face_axes if cached_b else _face_axes(vertices_b, faces_b),
+            )
+        )
+        edge_cross_axes = np.cross(edges_a[:, None, :], edges_b[None, :, :]).reshape(-1, 3)
+
+    axis_epsilon = max(_EPS, tolerance * 1.0e-3)
+    valid_axis_count = 0
+
+    def separated(candidate_axes: np.ndarray) -> bool:
+        nonlocal valid_axis_count
+        if candidate_axes.size == 0:
             return False
+        norms = np.linalg.norm(candidate_axes, axis=1)
+        usable = norms > axis_epsilon
+        if not np.any(usable):
+            return False
+        unit_axes = candidate_axes[usable] / norms[usable, None]
+        valid_axis_count += len(unit_axes)
+        projection_a = np.einsum("ij,kj->ik", vertices_a, unit_axes, optimize=True)
+        projection_b = np.einsum("ij,kj->ik", vertices_b, unit_axes, optimize=True)
+        overlap_depths = np.minimum(
+            np.max(projection_a, axis=0), np.max(projection_b, axis=0)
+        ) - np.maximum(np.min(projection_a, axis=0), np.min(projection_b, axis=0))
+        if touching_is_overlap:
+            return bool(np.any(overlap_depths < -clearance - tolerance))
+        return bool(np.any(overlap_depths <= -clearance + tolerance))
+
+    if separated(np.asarray(axes, dtype=float)) or separated(edge_cross_axes):
+        return False
+    if valid_axis_count == 0:
+        raise ValueError("could not construct separating axes from degenerate geometry")
     return True
 
 
@@ -286,32 +383,47 @@ def _penetration_axis(
 ) -> tuple[np.ndarray, float] | None:
     """Return the minimum translation axis/depth, or ``None`` if separated."""
 
-    radius_first = float(np.max(np.linalg.norm(first.vertices - first.center, axis=1)))
-    radius_second = float(np.max(np.linalg.norm(second.vertices - second.center, axis=1)))
+    radius_first = first._sat_radius
+    radius_second = second._sat_radius
     if (
-        float(np.linalg.norm(second.center - first.center))
+        float(np.linalg.norm(second._sat_center - first._sat_center))
         >= radius_first + radius_second + clearance + tolerance
     ):
         return None
-    axes = _sat_axes(first.vertices, first.facets, second.vertices, second.facets, tolerance)
-    best_axis: np.ndarray | None = None
-    best_depth = float("inf")
-    for axis in axes:
-        projection_a = first.vertices @ axis
-        projection_b = second.vertices @ axis
-        raw_overlap = min(float(np.max(projection_a)), float(np.max(projection_b))) - max(
-            float(np.min(projection_a)), float(np.min(projection_b))
+    if first.dimension == 2:
+        candidate_axes = np.vstack((first._sat_face_axes, second._sat_face_axes))
+    else:
+        edge_axes = np.cross(
+            first._sat_edge_vectors[:, None, :],
+            second._sat_edge_vectors[None, :, :],
+        ).reshape(-1, 3)
+        candidate_axes = np.vstack(
+            (first._sat_face_axes, second._sat_face_axes, edge_axes)
         )
-        depth = raw_overlap + clearance
-        if depth <= tolerance:
-            return None
-        if depth < best_depth:
-            best_axis = axis
-            best_depth = depth
-    if best_axis is None:
+    norms = np.linalg.norm(candidate_axes, axis=1)
+    usable = norms > max(_EPS, tolerance * 1.0e-3)
+    if not np.any(usable):
         return None
-    direction = second.center - first.center
-    if float(np.dot(direction, best_axis)) < 0.0:
+    axes = candidate_axes[usable] / norms[usable, None]
+    projection_a = np.einsum("ij,kj->ik", first.vertices, axes, optimize=True)
+    projection_b = np.einsum("ij,kj->ik", second.vertices, axes, optimize=True)
+    minimum_a = np.min(projection_a, axis=0)
+    maximum_a = np.max(projection_a, axis=0)
+    minimum_b = np.min(projection_b, axis=0)
+    maximum_b = np.max(projection_b, axis=0)
+    negative_depths = maximum_a - minimum_b + clearance
+    positive_depths = maximum_b - minimum_a + clearance
+    depths = np.minimum(negative_depths, positive_depths)
+    if np.any(depths <= tolerance):
+        return None
+    best_index = int(np.argmin(depths))
+    best_axis = axes[best_index]
+    best_depth = float(depths[best_index])
+    # The returned axis is oriented so callers can move the first particle by
+    # ``-axis`` and the second by ``+axis``.  Comparing the two interval escape
+    # distances is exact even when one projection fully contains the other;
+    # center-based orientation is not.
+    if positive_depths[best_index] < negative_depths[best_index]:
         best_axis = -best_axis
     return best_axis, best_depth
 
@@ -398,6 +510,10 @@ def _translate_within(
         facets=particle.facets,
         aspect_ratio=particle.aspect_ratio,
         measure=particle.measure,
+        _sat_center=particle._sat_center + clipped,
+        _sat_radius=particle._sat_radius,
+        _sat_face_axes=particle._sat_face_axes,
+        _sat_edge_vectors=particle._sat_edge_vectors,
     )
 
 
@@ -462,8 +578,14 @@ def _local_penalty(
 ) -> tuple[int, float]:
     count = 0
     depth = 0.0
+    candidate_min = np.min(candidate.vertices, axis=0) - clearance - tolerance
+    candidate_max = np.max(candidate.vertices, axis=0) + clearance + tolerance
     for other_index, other in enumerate(particles):
         if other_index == index:
+            continue
+        if np.any(np.max(other.vertices, axis=0) < candidate_min) or np.any(
+            np.min(other.vertices, axis=0) > candidate_max
+        ):
             continue
         penetration = _penetration_axis(candidate, other, tolerance, clearance)
         if penetration is not None:
@@ -472,14 +594,43 @@ def _local_penalty(
     return count, depth
 
 
+def _aabb_candidate_pairs(
+    particles: Sequence[PlacedParticle], tolerance: float, clearance: float
+) -> list[tuple[int, int]]:
+    """Return possible collision pairs using a deterministic spatial grid."""
+
+    if len(particles) < 2:
+        return []
+    padding = clearance + tolerance
+    minimums = np.asarray([np.min(particle.vertices, axis=0) for particle in particles])
+    maximums = np.asarray([np.max(particle.vertices, axis=0) for particle in particles])
+    spans = np.max(maximums - minimums, axis=1)
+    spatial = _SpatialHash(
+        particles[0].dimension,
+        max(float(np.median(spans)), 4.0 * tolerance, 1.0e-9),
+        padding,
+    )
+    indices: dict[int, int] = {}
+    pairs: list[tuple[int, int]] = []
+    for index, particle in enumerate(particles):
+        for other_particle in spatial.query(particle):
+            other = indices[id(other_particle)]
+            if np.all(maximums[other] + padding >= minimums[index] - padding) and np.all(
+                maximums[index] + padding >= minimums[other] - padding
+            ):
+                pairs.append((other, index))
+        indices[id(particle)] = index
+        spatial.insert(particle)
+    return pairs
+
+
 def _count_penetrations(
     particles: Sequence[PlacedParticle], tolerance: float, clearance: float
 ) -> tuple[int, list[tuple[int, int]]]:
     pairs: list[tuple[int, int]] = []
-    for first in range(len(particles)):
-        for second in range(first + 1, len(particles)):
-            if _penetration_axis(particles[first], particles[second], tolerance, clearance) is not None:
-                pairs.append((first, second))
+    for first, second in _aabb_candidate_pairs(particles, tolerance, clearance):
+        if _penetration_axis(particles[first], particles[second], tolerance, clearance) is not None:
+            pairs.append((first, second))
     return len(pairs), pairs
 
 
@@ -488,14 +639,13 @@ def _population_penalty(
 ) -> tuple[float, int]:
     total_depth = 0.0
     count = 0
-    for first in range(len(particles)):
-        for second in range(first + 1, len(particles)):
-            penetration = _penetration_axis(
-                particles[first], particles[second], tolerance, clearance
-            )
-            if penetration is not None:
-                total_depth += penetration[1]
-                count += 1
+    for first, second in _aabb_candidate_pairs(particles, tolerance, clearance):
+        penetration = _penetration_axis(
+            particles[first], particles[second], tolerance, clearance
+        )
+        if penetration is not None:
+            total_depth += penetration[1]
+            count += 1
     return total_depth, count
 
 
@@ -583,6 +733,290 @@ def _initial_population(
     )
 
 
+def _resize_placed(
+    particle: PlacedParticle,
+    ratio: float,
+    lower: np.ndarray,
+    upper: np.ndarray,
+) -> PlacedParticle:
+    """Scale one placed particle about its placement center and keep it inside."""
+
+    vertices = particle.center + (particle.vertices - particle.center) * ratio
+    sat_center = particle.center + (particle._sat_center - particle.center) * ratio
+    resized = PlacedParticle(
+        particle_id=particle.particle_id,
+        class_id=particle.class_id,
+        size_bin=particle.size_bin,
+        diameter=particle.diameter,
+        target_measure=particle.target_measure,
+        elongated=particle.elongated,
+        target_aspect_ratio=particle.target_aspect_ratio,
+        center=particle.center,
+        orientation=particle.orientation,
+        vertices=vertices,
+        facets=particle.facets,
+        aspect_ratio=particle.aspect_ratio,
+        measure=particle.measure * ratio ** particle.dimension,
+        _sat_center=sat_center,
+        _sat_radius=particle._sat_radius * ratio,
+        _sat_face_axes=particle._sat_face_axes,
+        _sat_edge_vectors=particle._sat_edge_vectors * ratio,
+    )
+    minimum = np.min(resized.vertices, axis=0)
+    maximum = np.max(resized.vertices, axis=0)
+    shift = np.zeros(resized.dimension, dtype=float)
+    for axis in range(resized.dimension):
+        if minimum[axis] < lower[axis]:
+            shift[axis] = lower[axis] - minimum[axis]
+        if maximum[axis] + shift[axis] > upper[axis]:
+            shift[axis] += upper[axis] - (maximum[axis] + shift[axis])
+    return _translate_within(resized, shift, lower, upper)
+
+
+def _reinsert_colliding(
+    particles: Sequence[PlacedParticle],
+    colliding_pairs: Sequence[tuple[int, int]],
+    lower: np.ndarray,
+    upper: np.ndarray,
+    rng: np.random.Generator,
+    options: PlacementSettings,
+) -> list[PlacedParticle] | None:
+    """Reinsert the smaller member of sparse unresolved contact pairs."""
+
+    moving = {max(first, second) for first, second in colliding_pairs}
+    if not moving:
+        return list(particles)
+    spans = [
+        float(np.max(np.max(particle.vertices, axis=0) - np.min(particle.vertices, axis=0)))
+        for particle in particles
+    ]
+    spatial = _SpatialHash(
+        particles[0].dimension,
+        max(float(np.median(spans)), 4.0 * options.tolerance, 1.0e-9),
+        options.clearance + options.tolerance,
+    )
+    result = list(particles)
+    for index, particle in enumerate(result):
+        if index not in moving:
+            spatial.insert(particle)
+    for index in sorted(moving):
+        particle = result[index]
+        local = particle.vertices - particle.center
+        center_min = lower - np.min(local, axis=0)
+        center_max = upper - np.max(local, axis=0)
+        accepted = None
+        for attempt in range(384):
+            if attempt < 192:
+                direction = rng.normal(size=particle.dimension)
+                norm = float(np.linalg.norm(direction))
+                if norm <= _EPS:
+                    continue
+                radius = particle.diameter * (0.05 + 0.95 * attempt / 191.0)
+                target_center = np.minimum(
+                    np.maximum(
+                        particle.center + direction * (radius / norm), center_min
+                    ),
+                    center_max,
+                )
+            else:
+                target_center = rng.uniform(center_min, center_max)
+            candidate = _translate_within(
+                particle, target_center - particle.center, lower, upper
+            )
+            if any(
+                sat_overlap(
+                    candidate,
+                    existing,
+                    tolerance=options.tolerance,
+                    clearance=options.clearance,
+                )
+                for existing in spatial.query(candidate)
+            ):
+                continue
+            accepted = candidate
+            break
+        if accepted is None:
+            return None
+        result[index] = accepted
+        spatial.insert(accepted)
+    return result
+
+
+def _inflation_population(
+    particles: Sequence[ConvexParticle],
+    lower: np.ndarray,
+    upper: np.ndarray,
+    rng: np.random.Generator,
+    options: PlacementSettings,
+) -> tuple[list[PlacedParticle] | None, dict[str, Any]]:
+    """Pack a dilute population and grow it through separated states.
+
+    The final state contains the original, unscaled particles.  Intermediate
+    scaling is only a continuation strategy that avoids initializing thousands
+    of full-size particles in one severely overlapping population.
+    """
+
+    dimension = particles[0].dimension
+    initial_scale = 0.45 if dimension == 3 else 0.35
+    scaled = tuple(
+        particle.with_vertices(particle.vertices * initial_scale)
+        for particle in particles
+    )
+    cell_size = max(
+        float(np.median([particle.diameter for particle in scaled])) * initial_scale,
+        4.0 * options.tolerance,
+        1.0e-9,
+    )
+    population: list[PlacedParticle] = []
+    spatial = _SpatialHash(
+        dimension, cell_size, options.clearance + options.tolerance
+    )
+    seed_attempts = 0
+    for particle in scaled:
+        accepted = None
+        for _ in range(max(256, options.max_attempts_per_particle)):
+            seed_attempts += 1
+            candidate = _candidate(particle, lower, upper, rng, options.tolerance)
+            if candidate is None:
+                continue
+            if any(
+                sat_overlap(
+                    candidate,
+                    existing,
+                    tolerance=options.tolerance,
+                    clearance=options.clearance,
+                )
+                for existing in spatial.query(candidate)
+            ):
+                continue
+            accepted = candidate
+            break
+        if accepted is None:
+            return None, {
+                "steps_used": 0,
+                "initial_scale": initial_scale,
+                "final_scale": initial_scale,
+                "seed_attempts": seed_attempts,
+                "reason": "dilute_seed_failed",
+            }
+        population.append(accepted)
+        spatial.insert(accepted)
+
+    scale = initial_scale
+    maximum_sweeps = max(options.relaxation_steps, 1)
+    growth_step = 0.04
+    sweeps_used = 0
+    rejected_growth_steps = 0
+    last_collision_count: int | None = None
+    best_collision_count: int | None = None
+
+    while scale < 1.0 - 1.0e-12 and sweeps_used < maximum_sweeps:
+        target_scale = min(1.0, scale + growth_step)
+        ratio = target_scale / scale
+        trial = [
+            _resize_placed(particle, ratio, lower, upper)
+            for particle in population
+        ]
+        resolved = False
+        best_trial_count: int | None = None
+        local_budget = min(32, maximum_sweeps - sweeps_used)
+        for _ in range(local_budget):
+            candidate_pairs = _aabb_candidate_pairs(
+                trial, options.tolerance, options.clearance
+            )
+            colliding = [
+                (first_index, second_index)
+                for first_index, second_index in candidate_pairs
+                if _penetration_axis(
+                    trial[first_index],
+                    trial[second_index],
+                    options.tolerance,
+                    options.clearance,
+                )
+                is not None
+            ]
+            last_collision_count = len(colliding)
+            if not colliding:
+                resolved = True
+                best_collision_count = 0
+                break
+            if best_trial_count is None or len(colliding) < best_trial_count:
+                best_trial_count = len(colliding)
+                best_collision_count = (
+                    len(colliding)
+                    if best_collision_count is None
+                    else min(best_collision_count, len(colliding))
+                )
+            if len(colliding) <= max(16, len(trial) // 50):
+                reinserted = _reinsert_colliding(
+                    trial, colliding, lower, upper, rng, options
+                )
+                if reinserted is not None:
+                    trial = reinserted
+                    sweeps_used += 1
+                    continue
+
+            sweeps_used += 1
+            sweep = colliding if sweeps_used % 2 else reversed(colliding)
+            for first_index, second_index in sweep:
+                first = trial[first_index]
+                second = trial[second_index]
+                penetration = _penetration_axis(
+                    first, second, options.tolerance, options.clearance
+                )
+                if penetration is None:
+                    continue
+                axis, depth = penetration
+                correction = axis * (0.505 * depth + options.tolerance)
+                trial[first_index] = _translate_within(
+                    first, -correction, lower, upper
+                )
+                trial[second_index] = _translate_within(
+                    second, correction, lower, upper
+                )
+
+        if resolved:
+            population = trial
+            scale = target_scale
+            growth_step = min(0.06, growth_step * 1.08)
+        else:
+            # Preserve the closest state only as a diagnostic; continuation
+            # restarts from the last exactly separated scale with a smaller
+            # increment, so overlaps never accumulate across growth stages.
+            last_collision_count = best_trial_count
+            rejected_growth_steps += 1
+            growth_step *= 0.5
+            if growth_step < 2.5e-4:
+                break
+
+    final_overlaps, _ = _count_penetrations(
+        population, options.tolerance, options.clearance
+    )
+    if scale < 1.0 - 1.0e-12 or final_overlaps:
+        return None, {
+            "steps_used": sweeps_used,
+            "initial_scale": initial_scale,
+            "final_scale": scale,
+            "seed_attempts": seed_attempts,
+            "rejected_growth_steps": rejected_growth_steps,
+            "last_collision_count": last_collision_count,
+            "best_collision_count": best_collision_count,
+            "best_overlaps": final_overlaps,
+            "reason": "inflation_budget_exhausted",
+        }
+    return population, {
+        "steps_used": sweeps_used,
+        "initial_scale": initial_scale,
+        "final_scale": 1.0,
+        "seed_attempts": seed_attempts,
+        "rejected_growth_steps": rejected_growth_steps,
+        "last_collision_count": 0,
+        "best_overlaps": 0,
+        "orientation_updates": 0,
+        "reason": "inflation_resolved",
+    }
+
+
 def _relax_population(
     particles: Sequence[ConvexParticle],
     lower: np.ndarray,
@@ -597,6 +1031,18 @@ def _relax_population(
     perturbations break symmetric local locks.  No scaling or deletion of a
     requested particle is ever performed.
     """
+
+    inflated, inflation_diagnostics = _inflation_population(
+        particles, lower, upper, rng, options
+    )
+    if inflated is not None:
+        return inflated, inflation_diagnostics
+    if len(particles) > 256:
+        # The all-at-once fallback below is useful for small regression and
+        # legacy populations, but its dense initial state is deliberately not
+        # used for campaign-scale systems.  Preserve the actionable inflation
+        # diagnostics so the caller can restart or resume deterministically.
+        return None, inflation_diagnostics
 
     population = _initial_population(particles, lower, upper, rng, options)
     if population is None:
@@ -623,11 +1069,12 @@ def _relax_population(
     best_count = initial_overlaps
     no_improvement = 0
     specimen_scale = float(np.min(upper - lower))
-    pair_order = [(i, j) for i in range(len(population)) for j in range(i + 1, len(population))]
-
     for step in range(1, options.relaxation_steps + 1):
         # Alternating traversal avoids a permanent bias toward either end of
         # the size-sorted population while remaining completely deterministic.
+        pair_order = _aabb_candidate_pairs(
+            population, options.tolerance, options.clearance
+        )
         sweep = pair_order if step % 2 else reversed(pair_order)
         moved_indices: set[int] = set()
         for first_index, second_index in sweep:
@@ -773,6 +1220,11 @@ def place_shapes(
     # Python's stable sort makes equal-diameter ordering deterministic and keeps
     # input order, which is useful for reproducible audit trails.
     ordered = tuple(sorted(items, key=lambda particle: particle.diameter, reverse=True))
+    spatial_cell_size = max(
+        float(np.median([particle.diameter for particle in ordered])),
+        4.0 * options.tolerance,
+        1.0e-9,
+    )
     source_rng = rng if isinstance(rng, np.random.Generator) else np.random.default_rng(rng)
     restart_entropy = int(source_rng.integers(0, np.iinfo(np.uint64).max, dtype=np.uint64))
     total_attempts = 0
@@ -784,6 +1236,11 @@ def place_shapes(
         restart_seed = np.random.SeedSequence([restart_entropy, restart])
         restart_rng = np.random.default_rng(restart_seed)
         placed: list[PlacedParticle] = []
+        spatial = _SpatialHash(
+            dimension,
+            spatial_cell_size,
+            options.clearance + options.tolerance,
+        )
         attempts_by_particle: dict[str, int] = {}
         rejections = {"outside": 0, "overlap": 0, "too_large": 0}
         failed_particle: Any = None
@@ -802,6 +1259,7 @@ def place_shapes(
                     rejections["outside"] += 1
                     total_rejections["outside"] += 1
                     continue
+                neighbors = spatial.query(candidate)
                 if any(
                     sat_overlap(
                         candidate,
@@ -809,12 +1267,13 @@ def place_shapes(
                         tolerance=options.tolerance,
                         clearance=options.clearance,
                     )
-                    for existing in placed
+                    for existing in neighbors
                 ):
                     rejections["overlap"] += 1
                     total_rejections["overlap"] += 1
                     continue
                 placed.append(candidate)
+                spatial.insert(candidate)
                 accepted = True
                 break
             attempts_by_particle[str(particle.particle_id)] = particle_attempts
@@ -858,6 +1317,7 @@ def place_shapes(
                 "rejection_counts": total_rejections,
                 "clearance": options.clearance,
                 "tolerance": options.tolerance,
+                "spatial_cell_size": spatial_cell_size,
                 "restart_summaries": restart_summaries,
             }
             return PlacementResult(tuple(placed), report)

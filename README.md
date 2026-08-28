@@ -616,7 +616,13 @@ Documentación útil: [Neper -T](https://neper.info/doc/neper_t.html),
 `EXTERNAL_POSTPROCESSING_DESIGN_PLAN.md` como una herramienta separada. No
 añade opciones a `neper_delaunay.py` ni se ejecuta desde el pipeline normal.
 El ejemplo incluye las tablas CA1–CA4, A1–A3, G1–G4, los seis escenarios, tres
-réplicas y todas las decisiones D1–D12 resueltas o registradas explícitamente:
+réplicas y todas las decisiones D1–D12 resueltas o registradas explícitamente.
+Por la enmienda geométrica del 28 de agosto de 2026, A1–A3 se conservan en los
+IDs históricos, pero la generación activa no crea partículas alargadas: usa
+perturbación radial `0.08`, exige `1.0 <= L/D <= 1.35` y controla el número de
+caras con `face_count_range: [5, 10]`. En 2D son 5-10 lados del polígono; en
+3D son 5-10 caras geométricas reales del poliedro, no puntos ni triángulos
+auxiliares de una envolvente:
 
 ```bash
 .venv/bin/python -m external_postprocess.cli generate-campaign \
@@ -632,6 +638,27 @@ partículas silenciosamente. Para una campaña 3D hay que cambiar `dimension` a
 `3`, declarar obligatoriamente `box.Lz` y añadir la componente `z` de las
 condiciones de borde.
 
+La campaña 3D equivalente ya está declarada en
+`examples/external_campaign_3d_w100.json`: usa una caja de
+`100 x 200 x 100 mm`, conserva los 72 IDs y granulometrías, no genera
+partículas alargadas y exige 5-10 caras por poliedro. Por ser una población de
+hasta 60 % de agregado, usa empaquetamiento incremental con un presupuesto de
+5000 barridos y dos reinicios deterministas.
+
+En un servidor, el lanzador reanudable se usa así:
+
+```bash
+./scripts/run_external_campaign_3d_server.sh start
+./scripts/run_external_campaign_3d_server.sh status
+```
+
+La salida queda, por defecto, en `output/external_campaign_3d_w100` y el log
+en `.campaign_runtime/external_campaign_3d.log`. El comando siempre usa
+`--resume`: conserva los casos cuyo `audit/validation_report.json` es válido,
+regenera solo los faltantes o fallidos y actualiza `campaign_summary.csv`
+después de cada caso. Las rutas pueden cambiarse con `CAMPAIGN_OUTDIR`,
+`CAMPAIGN_CONFIG`, `CAMPAIGN_PYTHON` y `CAMPAIGN_RUNTIME_DIR`.
+
 `stereological_section` es una salida 2D derivada de una población 3D: se
 mantiene `dimension: 2`, se declara `box.Lz`, se muestrea y empaca por volumen,
 y se exporta la intersección convexa con el plano medio `Z=Lz/2`. La fracción y
@@ -639,10 +666,14 @@ granulometría observadas en el plano se reportan, pero no se fuerzan a coincidi
 con la distribución volumétrica original.
 
 Cada caso escribe los archivos del lector externo, auditorías JSON/CSV, un PNG
-y un `preview.vtm` para ParaView. En 2D, la matriz multiconexa usa el nodo `0`
-como separador de bucles; en 3D se conservan IDs firmados de aristas y caras
-para la orientación. Todos los archivos escritos se vuelven a leer y se
-comparan con la topología original antes de aceptar el caso.
+y un `preview.vtm` para ParaView. `input_elements.txt` contiene explícitamente
+la matriz: sus columnas iniciales son `element_id,E,nu` y, con
+`single_matrix`, la fila 1 usa `E=35000 MPa`, `nu=0.16` y enumera el contorno
+exterior más los huecos de todas las partículas. En 2D, el nodo `0` separa
+esos bucles; en 3D se conservan IDs firmados de aristas y caras para la
+orientación. La validación falla si no encuentra al menos un elemento de
+matriz. Todos los archivos escritos se vuelven a leer y se comparan con la
+topología original antes de aceptar el caso.
 
 El perfil general generado es `single_matrix`. La implementación sin una
 biblioteca booleana externa admite `conforming_partition` únicamente al

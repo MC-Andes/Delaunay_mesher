@@ -56,6 +56,10 @@ def write_3d(
 
     if topology.dimension != 3:
         raise Export3DError("write_3d requires a 3-D topology")
+    if not any(element.phase == "matrix" for element in topology.elements):
+        raise Export3DError(
+            "input_elements.txt must contain at least one explicit matrix element"
+        )
     for label, ids in (
         ("node", tuple(node.node_id for node in topology.nodes)),
         ("edge", tuple(edge.edge_id for edge in topology.edges)),

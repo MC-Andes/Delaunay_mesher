@@ -20,6 +20,28 @@ La herramienta será independiente de `neper_delaunay.py`:
 Este es un plan de implementación. Antes de cerrar el contrato de archivos se
 deben resolver las decisiones enumeradas en la sección 18.
 
+### 1.1 Enmienda geométrica aprobada el 28 de agosto de 2026
+
+Esta enmienda reemplaza los requisitos posteriores del documento que pedían
+partículas alargadas para la campaña activa:
+
+- no se generan partículas alargadas; `A1`, `A2` y `A3` se conservan solamente
+  en los identificadores históricos de los 72 casos y sus fracciones efectivas
+  son cero;
+- toda partícula generada debe cumplir `1.0 <= L/D <= 1.35`;
+- `face_count_range: [5, 10]` controla 5-10 lados en cada polígono 2D y
+  5-10 caras geométricas reales en cada poliedro 3D; no se confunden caras con
+  puntos de la envolvente;
+- la perturbación radial máxima configurada es `0.08`, para obtener granos
+  convexos más redondeados;
+- `input_elements.txt` debe describir explícitamente al menos un elemento de
+  matriz mediante su ID, propiedades materiales y conectividad. En el perfil
+  `single_matrix`, el elemento 1 contiene el contorno exterior y los huecos de
+  todas las partículas.
+
+Las tablas A1-A3 y sus porcentajes originales se mantienen más adelante solo
+como trazabilidad de la fuente manuscrita, no como requisito de generación.
+
 ## 2. Fuente geométrica y trazabilidad
 
 La geometría y campaña experimental se transcribieron de:
@@ -668,8 +690,8 @@ externo. Sirven para trazabilidad y depuración.
 | ID | Decisión pendiente | Propuesta provisional | Consecuencia |
 |---|---|---|---|
 | D1 | Espesor `W` del modelo 3D | Entrada obligatoria | Sin `W` no se genera 3D |
-| D2 | Porcentaje alargado por conteo, área/volumen o masa | Por conteo | Cambia la selección A1-A3 |
-| D3 | Límite superior de `L/D` | 4.0 | Evita formas arbitrariamente largas |
+| D2 | Política de partículas alargadas | Deshabilitadas | A1-A3 quedan solo como etiquetas históricas |
+| D3 | Límite superior de `L/D` | 1.35 | Impone granos redondeados sin longitud dominante |
 | D4 | Tamaños como diámetro equivalente o abertura de tamiz | Diámetro equivalente | Define área/volumen objetivo |
 | D5 | Matriz como un elemento multiconexo o partición | `single_matrix` si el lector admite cavidades | Define conectividad de matriz |
 | D6 | Convención 2D para agujeros | Separador de nodo `0` | Requiere soporte del lector |
@@ -839,10 +861,10 @@ La herramienta estará terminada cuando:
 1. genere exactamente las 72 realizaciones por dimensión seleccionada;
 2. todos los tamaños estén dentro de los rangos G1-G4;
 3. cada caso cumpla su fracción CA;
-4. cada caso cumpla su porcentaje A dentro de la tolerancia discreta;
+4. ningún caso contenga partículas alargadas y toda partícula cumpla `L/D <= 1.35`;
 5. los agregados se hayan intentado colocar en orden descendente;
 6. no existan solapamientos ni salidas del dominio;
-7. no existan microaristas o microcaras bajo el umbral;
+7. cada partícula tenga entre 5 y 10 caras/lados y no existan microaristas o microcaras bajo el umbral;
 8. materiales y unidades sean correctos;
 9. los archivos cumplan exactamente el formato acordado;
 10. el round-trip reproduzca nodos, elementos, aristas, caras y medidas;
@@ -859,7 +881,7 @@ La herramienta estará terminada cuando:
 | Mortero 35 GPa, 0.16 | PDF | `config.py`, exportadores | round-trip de materiales |
 | Agregado 162 GPa, 0.17 | PDF | `config.py`, exportadores | round-trip de materiales |
 | CA1-CA4 | PDF | `campaign.py` | resumen de fracciones |
-| A1-A3 y L/D > 3 | PDF | `shape_generation.py` | reporte de aspectos |
+| A1-A3 históricos; campaña sin alargadas y L/D <= 1.35 | cambio aprobado 2026-08-28 | `shape_generation.py`, `validation.py` | reporte de aspectos |
 | G1-G4 | PDF | `size_sampling.py` | CSV de inclusiones |
 | Factibilidad discreta | cálculo derivado de PDF | `size_sampling.py`, `validation.py` | reporte previo a generación |
 | Tres réplicas | PDF | `campaign.py` | manifiesto de campaña |

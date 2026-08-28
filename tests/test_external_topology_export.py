@@ -34,6 +34,7 @@ from external_postprocess.topology import (
     build_topology,
     signed_polygon_area,
 )
+from external_postprocess.validation import ValidationError, validate_output_files
 
 
 def rectangle(particle_id: int = 1):
@@ -183,6 +184,11 @@ def test_2d_files_are_exact_deterministic_and_roundtrip(tmp_path: Path):
         "1,35000,0.16,1,2,3,4,0,8,7,6,5",
         "2,162000,0.17000000000000001,5,6,7,8",
     ]
+    file_report = validate_output_files(
+        tmp_path / "one", 2, materials=topology.materials
+    )
+    assert file_report["matrix_explicitly_described"] is True
+    assert file_report["element_phase_counts"] == {"matrix": 1, "aggregate": 1}
     loaded = read_2d(tmp_path / "one", topology.materials)
     assert loaded.topology.elements == tuple(
         # particle_id is intentionally not part of the external file contract.
@@ -217,6 +223,15 @@ def test_2d_reader_rejects_unknown_node_and_material(tmp_path: Path):
     paths.elements.write_text(original.replace("162000", "123"), encoding="utf-8")
     with pytest.raises(RoundtripError, match="does not match configured materials"):
         read_2d(tmp_path, topology.materials)
+
+
+def test_output_validation_rejects_a_tessellation_without_matrix_row(tmp_path: Path):
+    topology = build_topology(2, (10.0, 10.0), [rectangle()])
+    paths = write_2d(topology, tmp_path)
+    aggregate_only = paths.elements.read_text(encoding="utf-8").splitlines()[1:]
+    paths.elements.write_text("\n".join(aggregate_only) + "\n", encoding="utf-8")
+    with pytest.raises(ValidationError, match="elemento explícito de matriz"):
+        validate_output_files(tmp_path, 2, materials=topology.materials)
 
 
 def test_conforming_partition_2d_is_exact_for_rectangles():

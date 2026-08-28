@@ -77,6 +77,10 @@ def write_2d(
 
     if topology.dimension != 2:
         raise Export2DError("write_2d requires a 2-D topology")
+    if not any(element.phase == "matrix" for element in topology.elements):
+        raise Export2DError(
+            "input_elements.txt must contain at least one explicit matrix element"
+        )
     if tuple(node.node_id for node in topology.nodes) != tuple(range(1, len(topology.nodes) + 1)):
         raise Export2DError("node IDs must be consecutive")
     if tuple(element.element_id for element in topology.elements) != tuple(range(1, len(topology.elements) + 1)):

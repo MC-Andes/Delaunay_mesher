@@ -162,17 +162,25 @@ def _write_inclusions(path: Path, sample: SampleResult) -> None:
 
 def _make_shapes(config: CampaignConfig, case: CaseSpec, sample: SampleResult) -> tuple[ConvexParticle, ...]:
     shape = config.shape_generation
-    vertex_count = int(shape["vertex_count"])
     minimum_feature = float(shape["minimum_feature_size"])
     minimum_face_area = math.pi * minimum_feature * minimum_feature / 4.0
     generation_dimension = _generation_dimension(config)
+    count_settings: dict[str, object]
+    if "face_count_range" in shape:
+        count_settings = {
+            "face_count_range": tuple(shape["face_count_range"]),
+        }
+    else:
+        vertex_count = int(shape["vertex_count"])
+        count_settings = {"vertex_count_range": (vertex_count, vertex_count)}
     return generate_shapes(
         sample.inclusions,
         generation_dimension,
         derive_subseed(case.seed, "shape_generation"),
-        vertex_count_range=(vertex_count, vertex_count),
+        **count_settings,
         radial_jitter=float(shape["radial_jitter"]),
         elongated_aspect_range=config.elongated_particles.aspect_ratio_range,
+        regular_aspect_range=tuple(shape["regular_aspect_ratio_range"]),
         elongated_threshold=config.elongated_particles.threshold,
         min_feature_size=minimum_feature,
         min_face_area=minimum_face_area if generation_dimension == 3 else 0.0,
@@ -226,7 +234,11 @@ def _export_and_roundtrip(
         loaded,
         boundary_conditions=conditions,
     )
-    file_report = validate_output_files(outdir, topology.dimension)
+    file_report = validate_output_files(
+        outdir,
+        topology.dimension,
+        materials=materials,
+    )
     if previews:
         write_previews(outdir, particles, topology.box)
     return (
@@ -300,6 +312,17 @@ def generate_case(
         domain,
         expected_fraction=expected_fraction,
         expected_elongated_fraction=expected_elongated_fraction,
+        maximum_aspect_ratio=(
+            None
+            if config.sampling_policy is SamplingPolicy.STEREOLOGICAL_SECTION
+            else float(config.shape_generation["regular_aspect_ratio_range"][1])
+        ),
+        face_count_range=(
+            None
+            if config.sampling_policy is SamplingPolicy.STEREOLOGICAL_SECTION
+            or "face_count_range" not in config.shape_generation
+            else tuple(config.shape_generation["face_count_range"])
+        ),
         minimum_feature_size=float(config.shape_generation["minimum_feature_size"]),
         overlap_tolerance=float(config.placement["tolerance"]),
     )
@@ -377,6 +400,28 @@ def _write_summary(path: Path, rows: Sequence[Mapping[str, object]]) -> None:
             writer.writerow({field: row.get(field, "") for field in _SUMMARY_FIELDS})
 
 
+def _load_resumable_rows(outdir: Path) -> dict[str, dict[str, object]]:
+    """Load only rows whose case still has a valid completion marker."""
+
+    summary = outdir / "campaign_summary.csv"
+    if not summary.is_file():
+        return {}
+    completed: dict[str, dict[str, object]] = {}
+    with summary.open("r", encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            case_id = row.get("case_id", "")
+            marker = outdir / "cases" / case_id / "audit" / "validation_report.json"
+            if row.get("status") != "ok" or not case_id or not marker.is_file():
+                continue
+            try:
+                report = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(report, dict) and report.get("valid") is True:
+                completed[case_id] = dict(row)
+    return completed
+
+
 def generate_campaign_command(args: argparse.Namespace) -> int:
     config = load_config(args.config)
     if config.topology_profile.value == "conforming_partition":
@@ -403,7 +448,7 @@ def generate_campaign_command(args: argparse.Namespace) -> int:
         sampled[case.case_id] = sample_case(config, case)
 
     outdir = Path(args.outdir).resolve()
-    _ensure_output_directory(outdir, args.overwrite)
+    _ensure_output_directory(outdir, args.overwrite or args.resume)
     if args.overwrite:
         for name in ("campaign_manifest.json", "campaign_summary.csv"):
             path = outdir / name
@@ -423,6 +468,7 @@ def generate_campaign_command(args: argparse.Namespace) -> int:
                     previous_case.rmdir()
                 except OSError:
                     pass
+    resumable = _load_resumable_rows(outdir) if args.resume else {}
     rows: list[dict[str, Any]] = []
     for case in selected:
         case_dir = outdir / "cases" / case.case_id
@@ -430,7 +476,11 @@ def generate_campaign_command(args: argparse.Namespace) -> int:
             raise ExternalPostprocessError(
                 f"Se rechaza el directorio de caso simbólico: {case_dir}"
             )
-        if args.overwrite:
+        if case.case_id in resumable:
+            rows.append(resumable[case.case_id])
+            _write_summary(outdir / "campaign_summary.csv", rows)
+            continue
+        if args.overwrite or args.resume:
             _clean_known_outputs(case_dir, campaign_case=True)
         try:
             row = generate_case(
@@ -441,6 +491,7 @@ def generate_campaign_command(args: argparse.Namespace) -> int:
                 previews=not args.no_previews,
             )
             rows.append(row)
+            _write_summary(outdir / "campaign_summary.csv", rows)
         except Exception as exc:
             failure = {
                 "case_id": case.case_id,
@@ -450,8 +501,8 @@ def generate_campaign_command(args: argparse.Namespace) -> int:
             }
             rows.append(failure)
             write_json(case_dir / "audit" / "failure_report.json", failure)
+            _write_summary(outdir / "campaign_summary.csv", rows)
             if not args.continue_on_error:
-                _write_summary(outdir / "campaign_summary.csv", rows)
                 raise
     manifest = campaign_manifest(config)
     manifest.update(
@@ -725,7 +776,13 @@ def build_parser() -> argparse.ArgumentParser:
     generate.add_argument("--outdir", type=Path, required=True)
     generate.add_argument("--case", action="append", help="Limitar a un case_id; se puede repetir")
     generate.add_argument("--limit", type=int, help="Generar solo los primeros N casos seleccionados")
-    generate.add_argument("--overwrite", action="store_true", help="Permitir actualizar una salida no vacía")
+    output_mode = generate.add_mutually_exclusive_group()
+    output_mode.add_argument("--overwrite", action="store_true", help="Permitir actualizar una salida no vacía")
+    output_mode.add_argument(
+        "--resume",
+        action="store_true",
+        help="Conservar casos válidos y reanudar casos faltantes o fallidos",
+    )
     generate.add_argument("--continue-on-error", action="store_true")
     generate.add_argument("--no-previews", action="store_true")
     generate.set_defaults(handler=generate_campaign_command)

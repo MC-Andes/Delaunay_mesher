@@ -518,7 +518,11 @@ def sample_case(config: CampaignConfig, case: CaseSpec) -> SampleResult:
                 f"{config.sampling_tolerance:.17g}"
             )
 
-    elongated_fraction = config.elongated_particles.fractions[case.elongated_code]
+    elongated_fraction = (
+        config.elongated_particles.fractions[case.elongated_code]
+        if config.elongated_particles.enabled
+        else 0.0
+    )
     selected = stratified_elongated_indices(
         [item["size_bin"] for item in provisional],
         elongated_fraction,

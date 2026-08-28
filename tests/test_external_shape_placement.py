@@ -4,8 +4,10 @@ import numpy as np
 import pytest
 
 from external_postprocess.placement import (
+    PlacedParticle,
     PlacementError,
     PlacementSettings,
+    _penetration_axis,
     contains_shape,
     place_shapes,
     sat_overlap,
@@ -91,6 +93,21 @@ def test_generate_irregular_polyhedron_is_closed_outward_and_exact():
     )
 
 
+@pytest.mark.parametrize("dimension", (2, 3))
+@pytest.mark.parametrize("face_count", range(5, 11))
+def test_controlled_face_count_is_exact_in_2d_and_3d(dimension, face_count):
+    particle = generate_shape(
+        _sample(21, 125.0, 1.2),
+        dimension,
+        7000 + 10 * dimension + face_count,
+        face_count_range=(face_count, face_count),
+        minimum_feature_size=1.0e-8,
+    )
+    actual = len(particle.vertices) if dimension == 2 else len(particle.facets)
+    assert actual == face_count
+    assert particle.aspect_ratio == pytest.approx(1.2, rel=2.0e-12)
+
+
 def test_stereological_section_intersects_convex_polyhedron_exactly():
     particle = generate_shape(_sample(9, 1000.0, 1.6), 3, 7788, vertex_count=12)
     section = section_particle(particle, 0.0)
@@ -123,6 +140,42 @@ def test_sat_2d_distinguishes_overlap_touching_clearance_and_separation():
     assert not sat_overlap(first, small_gap)
     assert sat_overlap(first, small_gap, clearance=0.1)
     assert not sat_overlap(first, separated, clearance=0.1)
+
+
+def test_penetration_axis_handles_contained_projection_exactly():
+    outer_vertices = np.array(
+        [[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]]
+    )
+    inner_vertices = np.array(
+        [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+    )
+
+    def placed(particle_id, vertices):
+        return PlacedParticle(
+            particle_id=particle_id,
+            class_id=1,
+            size_bin="test",
+            diameter=1.0,
+            target_measure=polygon_area(vertices),
+            elongated=False,
+            target_aspect_ratio=1.0,
+            center=np.zeros(2),
+            orientation=0.0,
+            vertices=vertices,
+            facets=(),
+            aspect_ratio=1.0,
+            measure=polygon_area(vertices),
+        )
+
+    outer = placed("outer", outer_vertices)
+    inner = placed("inner", inner_vertices)
+    axis, depth = _penetration_axis(outer, inner, 1.0e-10, 0.0)
+
+    assert depth == pytest.approx(3.0)
+    assert not sat_overlap(
+        outer_vertices - axis * depth / 2.0,
+        inner_vertices + axis * depth / 2.0,
+    )
 
 
 def test_sat_3d_uses_faces_and_edge_cross_axes():
@@ -205,6 +258,7 @@ def test_collective_relaxation_places_40_particles_at_55_percent_area():
     )
     assert result.report["restart_summaries"][0]["relaxation"]["reason"] in {
         "already_separated",
+        "inflation_resolved",
         "resolved",
     }
     assert result.report["restart_summaries"][0]["relaxation"]["orientation_updates"] >= 0

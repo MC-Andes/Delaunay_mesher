@@ -21,13 +21,14 @@
   },
   "coarse_aggregate": {"CA1": 0.30, "CA2": 0.40, "CA3": 0.50, "CA4": 0.60},
   "elongated_particles": {
+    "enabled": false,
     "definition": "L_over_D",
     "threshold": 3.0,
     "aspect_ratio_range": [3.05, 4.0],
     "basis": "particle_count",
-    "A1": 0.10,
-    "A2": 0.20,
-    "A3": 0.30
+    "A1": 0.0,
+    "A2": 0.0,
+    "A3": 0.0
   },
   "gradations": {
     "G1": [
@@ -77,9 +78,10 @@
     "regions": []
   },
   "shape_generation": {
-    "vertex_count": 12,
+    "face_count_range": [5, 10],
     "minimum_feature_size": 0.000001,
-    "radial_jitter": 0.15
+    "radial_jitter": 0.08,
+    "regular_aspect_ratio_range": [1.0, 1.35]
   },
   "placement": {
     "max_attempts_per_particle": 2000,
@@ -90,8 +92,8 @@
   },
   "decisions": {
     "D1": "not_applicable_for_2d",
-    "D2": "particle_count",
-    "D3": 4.0,
+    "D2": "disabled_no_elongated_particles",
+    "D3": 1.35,
     "D4": "equivalent_diameter_mm",
     "D5": "single_matrix",
     "D6": "node_id_0_loop_separator",

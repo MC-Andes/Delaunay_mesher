@@ -409,6 +409,58 @@ def _generate_polyhedron(
     return vertices, facets
 
 
+def _generate_prismatic_polyhedron(
+    rng: np.random.Generator,
+    ratio: float,
+    face_count: int,
+    radial_jitter: float,
+) -> tuple[np.ndarray, tuple[tuple[int, ...], ...]]:
+    """Generate a convex irregular prism with an exact face count.
+
+    An ``n``-gonal prism has exactly ``n + 2`` faces.  Using prisms therefore
+    permits every requested count from five upward, including odd counts,
+    while retaining planar polygonal faces and a closed convex surface.
+    """
+
+    if face_count < 5:
+        raise ShapeGenerationError("a controlled-face prism requires at least five faces")
+    side_count = face_count - 2
+    spacing = 2.0 * pi / side_count
+    angle_jitter = rng.uniform(-0.22, 0.22, size=side_count) * spacing
+    angles = np.sort(
+        spacing * np.arange(side_count, dtype=float)
+        + angle_jitter
+        + rng.uniform(0.0, 2.0 * pi)
+    )
+    base = np.column_stack((np.cos(angles), np.sin(angles)))
+    half_height = float(rng.uniform(1.0 - radial_jitter, 1.0 + radial_jitter))
+    shear = rng.uniform(-radial_jitter, radial_jitter, size=2)
+    bottom = np.column_stack((base - 0.5 * shear, np.full(side_count, -half_height)))
+    top = np.column_stack((base + 0.5 * shear, np.full(side_count, half_height)))
+    template = np.vstack((bottom, top))
+    facets: tuple[tuple[int, ...], ...] = (
+        tuple(reversed(range(side_count))),
+        tuple(range(side_count, 2 * side_count)),
+        *(
+            (
+                index,
+                (index + 1) % side_count,
+                (index + 1) % side_count + side_count,
+                index + side_count,
+            )
+            for index in range(side_count)
+        ),
+    )
+    whitened = _whiten(template)
+    middle = float(rng.uniform(1.0, ratio))
+    singular_values = np.array([ratio, middle, 1.0], dtype=float)
+    singular_values /= np.cbrt(np.prod(singular_values))
+    vertices = whitened @ np.diag(singular_values) @ _rotation_3d(rng).T
+    if polyhedron_signed_volume(vertices, facets) < 0.0:
+        facets = tuple(tuple(reversed(face)) for face in facets)
+    return vertices, facets
+
+
 def generate_shape(
     sample: Any,
     dimension: int,
@@ -416,9 +468,10 @@ def generate_shape(
     *,
     vertex_count_range: tuple[int, int] = (8, 14),
     vertex_count: int | None = None,
-    radial_jitter: float = 0.14,
+    face_count_range: tuple[int, int] | None = None,
+    radial_jitter: float = 0.08,
     elongated_aspect_range: tuple[float, float] = (3.05, 4.0),
-    regular_aspect_range: tuple[float, float] = (1.0, 2.2),
+    regular_aspect_range: tuple[float, float] = (1.0, 1.35),
     elongated_threshold: float = 3.0,
     min_feature_size: float = 0.0,
     minimum_feature_size: float | None = None,
@@ -463,9 +516,23 @@ def generate_shape(
         elongated_threshold,
     )
     if vertex_count is not None:
+        if face_count_range is not None:
+            raise ValueError("define vertex_count or face_count_range, not both")
         if isinstance(vertex_count, bool) or not isinstance(vertex_count, int):
             raise ValueError("vertex_count must be an integer")
         vertex_count_range = (vertex_count, vertex_count)
+    face_bounds: tuple[int, int] | None = None
+    if face_count_range is not None:
+        if (
+            len(face_count_range) != 2
+            or any(isinstance(value, bool) or not isinstance(value, int) for value in face_count_range)
+        ):
+            raise ValueError("face_count_range must contain two integers")
+        face_bounds = tuple(face_count_range)
+        if face_bounds[0] < 5 or face_bounds[1] < face_bounds[0]:
+            raise ValueError("face_count_range must be ordered with a minimum of five")
+        if dimension == 2:
+            vertex_count_range = face_bounds
     if minimum_feature_size is not None:
         min_feature_size = float(minimum_feature_size)
     if min_feature_size < 0.0 or min_face_area < 0.0:
@@ -487,9 +554,18 @@ def generate_shape(
                 count = int(generator.integers(lower_vertices, upper_vertices + 1))
                 vertices, facets = _generate_polygon(generator, ratio, count, radial_jitter)
             else:
-                count = int(generator.integers(lower_vertices, upper_vertices + 1))
-                vertices, facets = _generate_polyhedron(generator, ratio, count, radial_jitter)
+                if face_bounds is None:
+                    count = int(generator.integers(lower_vertices, upper_vertices + 1))
+                    vertices, facets = _generate_polyhedron(generator, ratio, count, radial_jitter)
+                else:
+                    count = int(generator.integers(face_bounds[0], face_bounds[1] + 1))
+                    vertices, facets = _generate_prismatic_polyhedron(
+                        generator, ratio, count, radial_jitter
+                    )
         except ShapeGenerationError:
+            continue
+        actual_face_count = len(vertices) if dimension == 2 else len(facets)
+        if face_bounds is not None and not face_bounds[0] <= actual_face_count <= face_bounds[1]:
             continue
         vertices, actual_measure = _scale_to_measure(vertices, facets, target_measure)
         minimum_edge, minimum_area = _feature_metrics(vertices, facets)

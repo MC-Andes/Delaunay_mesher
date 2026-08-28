@@ -99,6 +99,9 @@ CANONICAL_COARSE_AGGREGATE = MappingProxyType(
 CANONICAL_ELONGATED_FRACTIONS = MappingProxyType(
     {"A1": 0.10, "A2": 0.20, "A3": 0.30}
 )
+NO_ELONGATED_FRACTIONS = MappingProxyType(
+    {"A1": 0.0, "A2": 0.0, "A3": 0.0}
+)
 CANONICAL_GRADATIONS = MappingProxyType(
     {
         "G1": (
@@ -148,7 +151,7 @@ CANONICAL_SCENARIOS = (
 
 # Friendly aliases for callers that do not need to distinguish canonical data.
 DEFAULT_COARSE_AGGREGATE = CANONICAL_COARSE_AGGREGATE
-DEFAULT_ELONGATED_FRACTIONS = CANONICAL_ELONGATED_FRACTIONS
+DEFAULT_ELONGATED_FRACTIONS = NO_ELONGATED_FRACTIONS
 DEFAULT_GRADATIONS = CANONICAL_GRADATIONS
 DEFAULT_SCENARIOS = CANONICAL_SCENARIOS
 
@@ -240,13 +243,16 @@ class Materials:
 
 @dataclass(frozen=True)
 class ElongatedParticles:
+    enabled: bool = False
     definition: str = "L_over_D"
     threshold: float = 3.0
     aspect_ratio_range: tuple[float, float] = (3.05, 4.0)
     basis: str = "particle_count"
-    fractions: Mapping[str, float] = CANONICAL_ELONGATED_FRACTIONS
+    fractions: Mapping[str, float] = NO_ELONGATED_FRACTIONS
 
     def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ConfigError("elongated_particles.enabled must be boolean")
         if self.definition != "L_over_D":
             raise ConfigError("elongated definition must be 'L_over_D'")
         threshold = _positive_float(self.threshold, "elongated threshold")
@@ -262,7 +268,11 @@ class ElongatedParticles:
             )
         fractions = _validated_canonical_fractions(
             self.fractions,
-            CANONICAL_ELONGATED_FRACTIONS,
+            (
+                CANONICAL_ELONGATED_FRACTIONS
+                if self.enabled
+                else NO_ELONGATED_FRACTIONS
+            ),
             "elongated particle fractions",
         )
         object.__setattr__(self, "threshold", threshold)
@@ -317,11 +327,12 @@ class CampaignConfig:
     sampling_tolerance: float | None
     boundary_conditions: BoundaryConditions
     topology_profile: TopologyProfile = TopologyProfile.SINGLE_MATRIX
-    shape_generation: Mapping[str, float | int] = MappingProxyType(
+    shape_generation: Mapping[str, Any] = MappingProxyType(
         {
-            "vertex_count": 12,
+            "face_count_range": (5, 10),
             "minimum_feature_size": 1.0e-6,
-            "radial_jitter": 0.15,
+            "radial_jitter": 0.08,
+            "regular_aspect_ratio_range": (1.0, 1.35),
         }
     )
     placement: Mapping[str, float | int] = MappingProxyType(
@@ -499,6 +510,7 @@ class CampaignConfig:
             },
             "coarse_aggregate": dict(self.coarse_aggregate),
             "elongated_particles": {
+                "enabled": self.elongated_particles.enabled,
                 "definition": self.elongated_particles.definition,
                 "threshold": self.elongated_particles.threshold,
                 "aspect_ratio_range": list(
@@ -632,6 +644,7 @@ def campaign_config_from_mapping(raw: Mapping[str, Any]) -> CampaignConfig:
         raw.get("elongated_particles", {}), "elongated_particles"
     )
     elongated_allowed = {
+        "enabled",
         "definition",
         "threshold",
         "aspect_ratio_range",
@@ -640,16 +653,30 @@ def campaign_config_from_mapping(raw: Mapping[str, Any]) -> CampaignConfig:
         "fractions",
     }
     _reject_unknown(elongated_raw, elongated_allowed, "elongated_particles")
+    enabled_value = elongated_raw.get("enabled")
+    if enabled_value is None:
+        has_explicit_fractions = "fractions" in elongated_raw or any(
+            code in elongated_raw for code in CANONICAL_ELONGATED_FRACTIONS
+        )
+        enabled_value = has_explicit_fractions
+    if not isinstance(enabled_value, bool):
+        raise ConfigError("elongated_particles.enabled must be boolean")
+    default_fractions = (
+        CANONICAL_ELONGATED_FRACTIONS
+        if enabled_value
+        else NO_ELONGATED_FRACTIONS
+    )
     fraction_source = elongated_raw.get("fractions")
     if fraction_source is None:
         fraction_source = {
             code: elongated_raw.get(code, value)
-            for code, value in CANONICAL_ELONGATED_FRACTIONS.items()
+            for code, value in default_fractions.items()
         }
     aspect = elongated_raw.get("aspect_ratio_range", (3.05, 4.0))
     if not isinstance(aspect, Sequence) or isinstance(aspect, (str, bytes)):
         raise ConfigError("elongated_particles.aspect_ratio_range must be an array")
     elongated = ElongatedParticles(
+        enabled=enabled_value,
         definition=elongated_raw.get("definition", "L_over_D"),
         threshold=elongated_raw.get("threshold", 3.0),
         aspect_ratio_range=tuple(aspect),
@@ -716,9 +743,10 @@ def campaign_config_from_mapping(raw: Mapping[str, Any]) -> CampaignConfig:
         raw.get(
             "shape_generation",
             {
-                "vertex_count": 12,
+                "face_count_range": (5, 10),
                 "minimum_feature_size": 1.0e-6,
-                "radial_jitter": 0.15,
+                "radial_jitter": 0.08,
+                "regular_aspect_ratio_range": (1.0, 1.35),
             },
         ),
         "shape_generation",
@@ -913,8 +941,8 @@ def _validated_canonical_fractions(
     resolved: dict[str, float] = {}
     for code, expected in canonical.items():
         actual = _finite_float(value[code], f"{context}.{code}")
-        if not 0.0 < actual < 1.0:
-            raise ConfigError(f"{context}.{code} must be between 0 and 1")
+        if not 0.0 <= actual < 1.0:
+            raise ConfigError(f"{context}.{code} must be between 0 inclusive and 1 exclusive")
         if not math.isclose(actual, expected, rel_tol=0.0, abs_tol=1.0e-12):
             raise ConfigError(f"{context}.{code} must equal canonical value {expected}")
         resolved[code] = actual
@@ -923,14 +951,52 @@ def _validated_canonical_fractions(
 
 def _validated_shape_generation(
     value: Mapping[str, Any],
-) -> Mapping[str, float | int]:
-    allowed = {"vertex_count", "minimum_feature_size", "radial_jitter"}
+) -> Mapping[str, Any]:
+    required = {"minimum_feature_size", "radial_jitter"}
+    allowed = required | {
+        "vertex_count",
+        "face_count_range",
+        "regular_aspect_ratio_range",
+    }
     _reject_unknown(value, allowed, "shape_generation")
-    if set(value) != allowed:
-        raise ConfigError("shape_generation must define vertex_count, minimum_feature_size and radial_jitter")
-    vertex_count = value["vertex_count"]
-    if isinstance(vertex_count, bool) or not isinstance(vertex_count, int) or vertex_count < 4:
-        raise ConfigError("shape_generation.vertex_count must be an integer >= 4")
+    if not required <= set(value):
+        raise ConfigError(
+            "shape_generation must define minimum_feature_size and radial_jitter"
+        )
+    selectors = {"vertex_count", "face_count_range"} & set(value)
+    if len(selectors) != 1:
+        raise ConfigError(
+            "shape_generation must define exactly one of vertex_count or face_count_range"
+        )
+    vertex_count: int | None = None
+    face_count_range: tuple[int, int] | None = None
+    if "vertex_count" in value:
+        vertex_count = value["vertex_count"]
+        if (
+            isinstance(vertex_count, bool)
+            or not isinstance(vertex_count, int)
+            or vertex_count < 4
+        ):
+            raise ConfigError("shape_generation.vertex_count must be an integer >= 4")
+    else:
+        raw_face_range = value["face_count_range"]
+        if (
+            not isinstance(raw_face_range, Sequence)
+            or isinstance(raw_face_range, (str, bytes))
+            or len(raw_face_range) != 2
+            or any(
+                isinstance(item, bool) or not isinstance(item, int)
+                for item in raw_face_range
+            )
+        ):
+            raise ConfigError(
+                "shape_generation.face_count_range must contain two integers"
+            )
+        face_count_range = (raw_face_range[0], raw_face_range[1])
+        if face_count_range[0] < 5 or face_count_range[1] < face_count_range[0]:
+            raise ConfigError(
+                "shape_generation.face_count_range must be ordered with a minimum of five"
+            )
     minimum_feature_size = _positive_float(
         value["minimum_feature_size"], "shape_generation.minimum_feature_size"
     )
@@ -939,13 +1005,35 @@ def _validated_shape_generation(
     )
     if not 0.0 <= radial_jitter < 0.5:
         raise ConfigError("shape_generation.radial_jitter must be in [0, 0.5)")
-    return MappingProxyType(
-        {
-            "vertex_count": vertex_count,
-            "minimum_feature_size": minimum_feature_size,
-            "radial_jitter": radial_jitter,
-        }
+    aspect_range = value.get("regular_aspect_ratio_range", (1.0, 1.35))
+    if (
+        not isinstance(aspect_range, Sequence)
+        or isinstance(aspect_range, (str, bytes))
+        or len(aspect_range) != 2
+    ):
+        raise ConfigError(
+            "shape_generation.regular_aspect_ratio_range must contain two values"
+        )
+    aspect_lower = _finite_float(
+        aspect_range[0], "shape_generation.regular_aspect_ratio_range[0]"
     )
+    aspect_upper = _finite_float(
+        aspect_range[1], "shape_generation.regular_aspect_ratio_range[1]"
+    )
+    if aspect_lower < 1.0 or aspect_upper < aspect_lower or aspect_upper > 3.0:
+        raise ConfigError(
+            "shape_generation.regular_aspect_ratio_range must be ordered within [1, 3]"
+        )
+    result: dict[str, Any] = {
+        "minimum_feature_size": minimum_feature_size,
+        "radial_jitter": radial_jitter,
+        "regular_aspect_ratio_range": (aspect_lower, aspect_upper),
+    }
+    if vertex_count is not None:
+        result["vertex_count"] = vertex_count
+    else:
+        result["face_count_range"] = face_count_range
+    return MappingProxyType(result)
 
 
 def _validated_placement(value: Mapping[str, Any]) -> Mapping[str, float | int]:
@@ -1053,8 +1141,20 @@ def _resolved_decisions(
                 else f"explicit_Lz_mm={config.box.Lz:.17g}"
             )
         ),
-        "D2": config.elongated_particles.basis,
-        "D3": config.elongated_particles.aspect_ratio_range[1],
+        "D2": (
+            config.elongated_particles.basis
+            if config.elongated_particles.enabled
+            else "disabled_no_elongated_particles"
+        ),
+        "D3": (
+            config.elongated_particles.aspect_ratio_range[1]
+            if config.elongated_particles.enabled
+            else float(
+                config.shape_generation.get(
+                    "regular_aspect_ratio_range", (1.0, 1.35)
+                )[1]
+            )
+        ),
         "D4": "equivalent_diameter_mm",
         "D5": TopologyProfile(config.topology_profile).value,
         "D6": "node_id_0_loop_separator",
@@ -1138,6 +1238,7 @@ __all__ = [
     "ExternalPostprocessConfigError",
     "Material",
     "Materials",
+    "NO_ELONGATED_FRACTIONS",
     "SamplingPolicy",
     "Scenario",
     "SizeBin",

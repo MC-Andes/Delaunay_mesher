@@ -29,7 +29,16 @@ def test_generate_campaign_cli_one_case_is_complete_and_reproducible(tmp_path: P
     case = first / "cases" / "CA1_A2_G1_R01"
     assert read_2d(case).topology.dimension == 2
     assert (case / "preview.png").read_bytes().startswith(b"\x89PNG")
-    assert json.loads((first / "campaign_manifest.json").read_text())["selected_case_count"] == 1
+    manifest = json.loads((first / "campaign_manifest.json").read_text())
+    assert manifest["selected_case_count"] == 1
+    report = json.loads((case / "audit" / "validation_report.json").read_text())
+    assert report["geometry"]["elongated_count"] == 0
+    assert report["geometry"]["maximum_aspect_ratio"] <= 1.35
+    assert report["geometry"]["minimum_particle_face_count"] >= 5
+    assert report["geometry"]["maximum_particle_face_count"] <= 10
+    assert report["geometry"]["allowed_face_count_range"] == [5, 10]
+    assert report["files"]["matrix_explicitly_described"] is True
+    assert report["files"]["element_phase_counts"]["matrix"] == 1
 
 
 def test_cli_refuses_to_overwrite_output_without_explicit_option(tmp_path: Path) -> None:
@@ -73,6 +82,30 @@ def test_overwrite_removes_owned_stale_previews_and_old_cases(tmp_path: Path) ->
     new_case = outdir / "cases" / "CA1_A2_G1_R02"
     assert (new_case / "Input_nodos.txt").is_file()
     assert not (new_case / "preview.png").exists()
+
+
+def test_resume_keeps_completed_case_and_rebuilds_manifest(tmp_path: Path) -> None:
+    outdir = tmp_path / "campaign"
+    arguments = [
+        "generate-campaign",
+        "--config",
+        str(ROOT / "examples" / "external_campaign.json"),
+        "--outdir",
+        str(outdir),
+        "--case",
+        "CA1_A2_G1_R01",
+        "--no-previews",
+    ]
+    assert main(arguments) == 0
+    marker = outdir / "cases" / "CA1_A2_G1_R01" / "audit" / "placement_report.json"
+    before = marker.stat().st_mtime_ns
+
+    assert main([*arguments, "--resume"]) == 0
+
+    assert marker.stat().st_mtime_ns == before
+    manifest = json.loads((outdir / "campaign_manifest.json").read_text())
+    assert manifest["successful_case_count"] == 1
+    assert manifest["failed_case_count"] == 0
 
 
 def test_generated_campaign_rejects_unsupported_partition_before_writing(tmp_path: Path) -> None:

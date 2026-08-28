@@ -654,13 +654,32 @@ def _normalise_3d_particles(
     if len(parsed) > 1:
         from .placement import sat_overlap
 
-        for index, first in enumerate(parsed):
-            for second in parsed[index + 1 :]:
+        records = []
+        for item in parsed:
+            minimum = tuple(min(point[axis] for point in item[1]) for axis in range(3))
+            maximum = tuple(max(point[axis] for point in item[1]) for axis in range(3))
+            records.append((item, minimum, maximum))
+        records.sort(key=lambda record: (record[1][0], record[0][0]))
+        active = []
+        for second, second_minimum, second_maximum in records:
+            active = [
+                record
+                for record in active
+                if record[2][0] >= second_minimum[0] - tol
+            ]
+            for first, first_minimum, first_maximum in active:
+                if not all(
+                    first_maximum[axis] + tol >= second_minimum[axis]
+                    and second_maximum[axis] + tol >= first_minimum[axis]
+                    for axis in range(3)
+                ):
+                    continue
                 if sat_overlap(
                     first[1], second[1], first[2], second[2],
                     tolerance=tol, touching_is_overlap=False,
                 ):
                     raise TopologyError(f"particles {first[0]} and {second[0]} overlap")
+            active.append((second, second_minimum, second_maximum))
     return parsed
 
 

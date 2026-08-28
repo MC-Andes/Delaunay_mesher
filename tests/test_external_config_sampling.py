@@ -93,7 +93,10 @@ def test_resolved_configuration_json_round_trip_and_decision_audit(tmp_path):
     assert set(loaded.decisions) == {f"D{index}" for index in range(1, 13)}
     assert loaded.decisions["D8"] == "nodal"
     assert loaded.decisions["D9"] == "provisional_all_dofs_natural_zero"
-    assert loaded.shape_generation["vertex_count"] == 12
+    assert loaded.shape_generation["face_count_range"] == (5, 10)
+    assert loaded.shape_generation["regular_aspect_ratio_range"] == (1.0, 1.35)
+    assert loaded.elongated_particles.enabled is False
+    assert set(loaded.elongated_particles.fractions.values()) == {0.0}
     assert loaded.placement["max_attempts_per_particle"] == 2000
 
 
@@ -216,14 +219,26 @@ def test_best_discrete_is_bounded_reproducible_and_descending():
     assert [item.diameter for item in first.inclusions] == sorted(
         (item.diameter for item in first.inclusions), reverse=True
     )
-    assert sum(item.elongated for item in first.inclusions) == round(
-        len(first.inclusions) * 0.2
+    assert first.report.target_elongated_fraction == 0.0
+    assert sum(item.elongated for item in first.inclusions) == 0
+    assert all(item.target_aspect_ratio is None for item in first.inclusions)
+
+
+def test_elongated_mode_can_only_be_reenabled_explicitly():
+    raw = CampaignConfig.default(
+        sampling_policy="best_discrete", sampling_tolerance=0.05
+    ).to_dict()
+    raw["elongated_particles"].update(
+        {"enabled": True, "A1": 0.10, "A2": 0.20, "A3": 0.30}
     )
-    for inclusion in first.inclusions:
-        if inclusion.elongated:
-            assert 3.05 <= inclusion.target_aspect_ratio <= 4.0
-        else:
-            assert inclusion.target_aspect_ratio is None
+    raw["decisions"]["D2"] = "particle_count"
+    raw["decisions"]["D3"] = 4.0
+    config = CampaignConfig.from_mapping(raw)
+    sample = sample_case(config, expand_campaign(config)[0])
+    assert config.elongated_particles.enabled is True
+    assert sum(item.elongated for item in sample.inclusions) == round(
+        len(sample.inclusions) * 0.2
+    )
 
 
 def test_best_discrete_honors_tolerance_gate():
