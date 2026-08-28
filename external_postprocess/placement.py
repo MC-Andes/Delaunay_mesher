@@ -991,14 +991,13 @@ def _inflation_population(
             sum(particle.target_measure for particle in particles)
             / np.prod(upper - lower)
         )
-        # Seed near a dilute but spatially meaningful 12 % volume fraction.
-        # A fixed scale of 0.45 seeded a 40 % campaign case at only 3.6 %,
-        # allowing large particles to form clusters that later jammed during
-        # growth.  The bounded fraction-based scale keeps all campaign levels
-        # in the same initial packing regime.
+        # Seed at a moderate 20 % volume fraction.  A very dilute seed lets
+        # grains form a loose contact framework that later jams far below the
+        # requested density; random sequential placement is still reliable at
+        # this level and starts continuation from a more uniform arrangement.
         initial_scale = min(
-            0.70,
-            max(0.45, (0.12 / max(full_fraction, _EPS)) ** (1.0 / 3.0)),
+            0.85,
+            max(0.55, (0.20 / max(full_fraction, _EPS)) ** (1.0 / 3.0)),
         )
     else:
         initial_scale = 0.35
