@@ -104,6 +104,28 @@ python -m external_postprocess.neper_cell_shrink_cli \
 Para investigar exclusivamente el encogimiento de las celdas y prohibir el
 respaldo, se puede añadir `--no-cuboctahedral-fallback`.
 
+### Campaña completa y reanudable
+
+Cuando el servidor no tiene Neper, se puede generar una plantilla `.tess` de
+una celda en otra máquina, copiarla al servidor y ejecutar los 72 casos con el
+respaldo auditado:
+
+```bash
+python -m external_postprocess.neper_cell_shrink_campaign \
+  --config examples/external_campaign_3d_w100.json \
+  --tess /ruta/a/source_template.tess \
+  --outdir /ruta/fuera/del/repositorio/external_campaign_3d_w100 \
+  --workers 8
+```
+
+El orquestador realiza primero el preflight de todas las distribuciones, escribe
+cada caso en un directorio temporal y solo lo mueve a `cases/` después de una
+validación completa. `campaign_summary.csv` se actualiza tras cada caso. Una
+ejecución interrumpida se continúa con el mismo comando y `--resume`.
+
+La alternativa `--neper /ruta/absoluta/a/neper` genera una teselación distinta
+para cada caso. `--tess` y `--neper` son mutuamente excluyentes.
+
 La salida incluye:
 
 - `Input_nodos.txt`;
@@ -156,8 +178,11 @@ de cajas contenedoras fue `0.7232704209740111` y el peor `L/D` fue
   solapes.
 - `external_postprocess/neper_cell_shrink_cli.py`: muestreo, validación,
   exportación, matriz y auditoría.
+- `external_postprocess/neper_cell_shrink_campaign.py`: preflight, paralelismo,
+  resumen incremental y reanudación de la campaña.
 - `tests/test_neper_container_generation.py`;
 - `tests/test_neper_cell_shrink.py`;
+- `tests/test_neper_cell_shrink_campaign.py`;
 - `tests/test_cuboctahedral_packing.py`.
 
 ## Política de versionado
