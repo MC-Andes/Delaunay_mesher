@@ -35,11 +35,12 @@ Esta etapa rechaza cualquier `.tess` 2D, degenerado, con un dominio diferente,
 con un número de celdas incorrecto o cuya capacidad redondeada sea insuficiente.
 No confunde una terminación exitosa de Neper con una geometría válida.
 
-### 2. Respaldo cuboctaédrico determinista
+### 2. Respaldo cuboctaédrico aleatorio reproducible
 
 Una celda muy alargada puede perder demasiado volumen al redondearse. Si el
 primer método no tiene capacidad, la ruta sustituye las celdas inviables por
-cuboctaedros empacados en cajas disjuntas mediante una partición guillotina 3D.
+cuboctaedros. La guillotina 3D se usa exclusivamente para construir un estado
+inicial sin solapes; ese estado no se entrega como resultado final.
 
 El cuboctaedro usado es un cubo con sus ocho esquinas truncadas hasta el punto
 medio de cada arista:
@@ -50,10 +51,28 @@ medio de cada arista:
 - volumen normalizado `20/3`;
 - ocupación de `5/6` de su caja contenedora.
 
-Cada caja incluye una holgura positiva y las cajas no se solapan. Por lo tanto,
-los cuboctaedros tampoco se solapan. La escala
+La escala
 `(volumen_objetivo / (20/3))^(1/3)` reproduce el volumen solicitado sin cambiar
 la forma ni la relación de aspecto.
+
+Para impedir el ordenamiento artificial de mayor a menor observado en la
+primera campaña rechazada, el respaldo realiza estas etapas:
+
+1. distribuye cada clase y su volumen entre la partición más fina que sea
+   empacable: `2x4x2`, `2x2x2`, `1x4x1` o, como último respaldo, `1x2x1`;
+2. conserva el árbol canónico de capacidad y solo refleja sus cortes mediante
+   la semilla independiente del caso;
+3. evalúa 128 realizaciones reflejadas y selecciona la menos segregada;
+4. elimina las fronteras temporales con 512 barridos Monte Carlo usando la
+   prueba de Minkowski exacta del cuboctaedro;
+5. ejecuta cadenas de eventos colectivas, también exactas, para atravesar
+   configuraciones densas sin aceptar interpenetraciones;
+6. vuelve a validar toda la geometría mediante SAT independiente.
+
+Las cajas reportadas son únicamente las cajas del estado inicial. La geometría
+final puede cruzarlas y debe cruzar todos los planos internos de la
+estratificación; por ello la ausencia de solape final se demuestra con la
+prueba exacta y SAT, no con las cajas iniciales.
 
 El `.tess` fuente se conserva en `audit/source_container.tess`, junto con el
 log, objetivos, IDs, estadísticas y geometría de Neper. El informe registra el
@@ -70,6 +89,13 @@ Un caso solo se marca válido cuando pasa todas estas comprobaciones:
 - `L/D <= 1.35` para todas las partículas;
 - partículas convexas, cerradas y contenidas en el dominio;
 - ausencia de interpenetraciones mediante validación SAT independiente;
+- correlación de Spearman tamaño-posicion por eje `<= 0.15`;
+- correlación radial `<= 0.30`, corregida por el efecto inevitable de paredes;
+- Cramér V corregido entre cuartil de tamaño y octante `<= 0.22`;
+- dispersión de volumen en una grilla `2x4x2`, normalizada por el ruido de
+  tamaños, `<= 1.60`;
+- cobertura de al menos `75 %` de los voxeles y nube de centros balanceada;
+- al menos una inclusión cruzando cada plano temporal de estratificación;
 - una sola región de matriz cuyo volumen es el dominio menos las inclusiones;
 - matriz explícita y material de matriz en `input_elements.txt`;
 - cuatro TXT válidos y lectura de retorno sin pérdida topológica.
@@ -118,7 +144,8 @@ python -m external_postprocess.neper_cell_shrink_campaign \
   --workers 8
 ```
 
-El orquestador realiza primero el preflight de todas las distribuciones, escribe
+El orquestador realiza primero el preflight de todas las distribuciones,
+incluidos los gates contra segregación espacial, escribe
 cada caso en un directorio temporal y solo lo mueve a `cases/` después de una
 validación completa. `campaign_summary.csv` se actualiza tras cada caso. Una
 ejecución interrumpida se continúa con el mismo comando y `--resume`.
@@ -163,10 +190,17 @@ directorio temporal. El encogimiento directo fue rechazado porque la inclusión
 - matriz explícita;
 - `.tess` fuente preservado.
 
-También se evaluaron en memoria los 72 conjuntos de tamaños, 72 066 partículas
-en total, sin exportar resultados. Todos fueron empacables; la mayor fracción
-de cajas contenedoras fue `0.7232704209740111` y el peor `L/D` fue
-`1.0000000000000062`.
+La campaña original obtenida con la colocación guillotina ordenada está
+rechazada: sus 72 casos no representan una dispersión aleatoria y no se deben
+usar.
+
+La implementación corregida se evaluó en memoria sobre los 72 conjuntos sin
+exportar sus mallas. Los 72 pasaron el preflight y cruzaron todos los planos
+temporales. Los máximos observados fueron: Spearman por eje `0.13521`,
+Spearman radial `0.19596`, Cramér V corregido `0.19681`, dispersión de volumen
+normalizada `1.33291` y desviación del centro medio `0.02876`; la cobertura
+mínima de la grilla fue `1.0`. La selección adaptativa usó 32 veces `2x4x2`,
+26 veces `2x2x2` y 14 veces `1x4x1`.
 
 ## Archivos de implementación
 
@@ -175,7 +209,9 @@ de cajas contenedoras fue `0.7232704209740111` y el peor `L/D` fue
 - `external_postprocess/neper_cell_shrink.py`: redondeo, capacidad, asignación y
   contención en celdas Neper.
 - `external_postprocess/cuboctahedral_packing.py`: respaldo equiaxial sin
-  solapes.
+  solapes, estratificación adaptativa y difusión exacta.
+- `external_postprocess/spatial_validation.py`: gates independientes contra
+  segregación por tamaño y falta de homogeneidad espacial.
 - `external_postprocess/neper_cell_shrink_cli.py`: muestreo, validación,
   exportación, matriz y auditoría.
 - `external_postprocess/neper_cell_shrink_campaign.py`: preflight, paralelismo,

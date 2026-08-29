@@ -15,7 +15,7 @@ import tempfile
 import time
 from typing import Any, Mapping, Sequence
 
-from .campaign import CaseSpec, campaign_manifest, expand_campaign
+from .campaign import CaseSpec, campaign_manifest, derive_subseed, expand_campaign
 from .config import CampaignConfig, load_config
 from .cuboctahedral_packing import pack_cuboctahedral_particles
 from .neper_cell_shrink_cli import (
@@ -23,6 +23,7 @@ from .neper_cell_shrink_cli import (
     generate_neper_cell_shrink_case_from_neper,
 )
 from .size_sampling import sample_case
+from .spatial_validation import validate_spatial_distribution
 from .validation import write_json
 
 
@@ -41,6 +42,10 @@ _SUMMARY_FIELDS = (
     "maximum_aspect_ratio",
     "minimum_face_count",
     "maximum_face_count",
+    "maximum_absolute_size_axis_spearman",
+    "absolute_size_radial_spearman",
+    "size_quartile_octant_cramers_v",
+    "grid_normalized_volume_cv",
     "matrix_explicitly_described",
     "elapsed_seconds",
     "error",
@@ -79,14 +84,24 @@ def _completed_row(root: Path, case: CaseSpec) -> dict[str, Any] | None:
     case_dir = root / "cases" / case.case_id
     summary_path = case_dir / "summary.json"
     validation_path = case_dir / "audit/validation_report.json"
-    if not summary_path.is_file() or not validation_path.is_file():
+    spatial_path = case_dir / "audit/spatial_distribution_report.json"
+    if (
+        not summary_path.is_file()
+        or not validation_path.is_file()
+        or not spatial_path.is_file()
+    ):
         return None
     try:
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
         validation = json.loads(validation_path.read_text(encoding="utf-8"))
+        spatial = json.loads(spatial_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    if summary.get("valid") is not True or validation.get("valid") is not True:
+    if (
+        summary.get("valid") is not True
+        or validation.get("valid") is not True
+        or spatial.get("valid") is not True
+    ):
         return None
     return {
         "case_id": case.case_id,
@@ -103,6 +118,18 @@ def _completed_row(root: Path, case: CaseSpec) -> dict[str, Any] | None:
         "maximum_aspect_ratio": summary.get("maximum_aspect_ratio", ""),
         "minimum_face_count": summary.get("minimum_face_count", ""),
         "maximum_face_count": summary.get("maximum_face_count", ""),
+        "maximum_absolute_size_axis_spearman": summary.get(
+            "maximum_absolute_size_axis_spearman", ""
+        ),
+        "absolute_size_radial_spearman": summary.get(
+            "absolute_size_radial_spearman", ""
+        ),
+        "size_quartile_octant_cramers_v": summary.get(
+            "size_quartile_octant_cramers_v", ""
+        ),
+        "grid_normalized_volume_cv": summary.get(
+            "grid_normalized_volume_cv", ""
+        ),
         "matrix_explicitly_described": summary.get(
             "matrix_explicitly_described", ""
         ),
@@ -170,6 +197,18 @@ def _run_case(
             "maximum_aspect_ratio": summary["maximum_aspect_ratio"],
             "minimum_face_count": summary["minimum_face_count"],
             "maximum_face_count": summary["maximum_face_count"],
+            "maximum_absolute_size_axis_spearman": summary[
+                "maximum_absolute_size_axis_spearman"
+            ],
+            "absolute_size_radial_spearman": summary[
+                "absolute_size_radial_spearman"
+            ],
+            "size_quartile_octant_cramers_v": summary[
+                "size_quartile_octant_cramers_v"
+            ],
+            "grid_normalized_volume_cv": summary[
+                "grid_normalized_volume_cv"
+            ],
             "matrix_explicitly_described": summary[
                 "matrix_explicitly_described"
             ],
@@ -194,12 +233,22 @@ def _preflight(config: CampaignConfig, cases: Sequence[CaseSpec]) -> dict[str, A
     total_particles = 0
     maximum_slots = 0.0
     maximum_aspect = 0.0
+    maxima = {
+        "maximum_absolute_size_axis_spearman": 0.0,
+        "absolute_size_radial_spearman": 0.0,
+        "size_quartile_octant_bias_corrected_cramers_v": 0.0,
+        "grid_normalized_volume_cv": 0.0,
+        "maximum_center_mean_deviation": 0.0,
+    }
+    minimum_coverage = 1.0
+    failures: list[dict[str, Any]] = []
     for case in cases:
         sample = sample_case(config, case)
         result = pack_cuboctahedral_particles(
             sample.inclusions,
             config.box,
             tolerance=float(config.placement["tolerance"]),
+            seed=derive_subseed(case.seed, "cuboctahedral_spatial_placement"),
         )
         total_particles += len(result.particles)
         maximum_slots = max(
@@ -208,12 +257,45 @@ def _preflight(config: CampaignConfig, cases: Sequence[CaseSpec]) -> dict[str, A
         maximum_aspect = max(
             maximum_aspect, float(result.report["maximum_aspect_ratio"])
         )
+        spatial = validate_spatial_distribution(result.particles, config.box)
+        for name in maxima:
+            maxima[name] = max(maxima[name], float(spatial[name]))
+        minimum_coverage = min(
+            minimum_coverage, float(spatial["grid_occupied_fraction"])
+        )
+        failed_checks = [
+            name for name, passed in spatial["checks"].items() if not passed
+        ]
+        if not result.report.get("all_former_stratification_planes_crossed", False):
+            failed_checks.append("former_stratification_planes_are_bridged")
+        if failed_checks:
+            failures.append(
+                {
+                    "case_id": case.case_id,
+                    "failed_checks": failed_checks,
+                    "metrics": {
+                        name: spatial[name]
+                        for name in (
+                            "maximum_absolute_size_axis_spearman",
+                            "absolute_size_radial_spearman",
+                            "size_quartile_octant_bias_corrected_cramers_v",
+                            "grid_normalized_volume_cv",
+                            "maximum_center_mean_deviation",
+                            "grid_occupied_fraction",
+                        )
+                    },
+                }
+            )
     return {
-        "valid": True,
+        "valid": not failures,
         "case_count": len(cases),
         "total_particles": total_particles,
         "maximum_bounding_slot_fraction": maximum_slots,
         "maximum_aspect_ratio": maximum_aspect,
+        **maxima,
+        "minimum_grid_occupied_fraction": minimum_coverage,
+        "spatial_gate_failure_count": len(failures),
+        "spatial_gate_failures": failures,
         "elapsed_seconds": time.perf_counter() - started,
     }
 
@@ -312,6 +394,11 @@ def run_campaign(
     else:
         preflight_report = _preflight(config, cases)
         write_json(preflight_path, preflight_report)
+    if preflight_report.get("valid") is False:
+        raise NeperCellShrinkCampaignError(
+            "preflight rejected the campaign: spatial anti-segregation gates failed; "
+            f"see {preflight_path}"
+        )
 
     manifest = campaign_manifest(config)
     manifest.update(

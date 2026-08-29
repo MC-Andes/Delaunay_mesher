@@ -17,6 +17,7 @@ from external_postprocess.shape_generation import (
     polyhedron_volume,
 )
 from external_postprocess.size_sampling import sample_case
+from external_postprocess.spatial_validation import validate_spatial_distribution
 from external_postprocess.validation import validate_geometry
 
 
@@ -82,6 +83,44 @@ def test_cuboctahedral_fallback_packs_previous_case_13():
     )
     assert result.report["maximum_aspect_ratio"] <= 1.0 + 1.0e-12
     assert result.report["bounding_slot_fraction"] < 1.0
+    assert result.report["all_former_stratification_planes_crossed"]
+    geometry = validate_geometry(
+        result.particles,
+        (config.box.Lx, config.box.Ly, config.box.Lz),
+        expected_fraction=sum(
+            item.target_measure for item in sample.inclusions
+        )
+        / (config.box.Lx * config.box.Ly * config.box.Lz),
+        expected_elongated_fraction=0.0,
+        maximum_aspect_ratio=1.35,
+        face_count_range=None,
+    )
+    assert geometry["valid"]
+    spatial = validate_spatial_distribution(result.particles, config.box)
+    assert spatial["valid"], spatial
+
+
+def test_randomized_packing_is_reproducible_and_seed_sensitive():
+    inclusions = tuple(
+        _inclusion(index, 2.0 + index / 10.0) for index in range(1, 33)
+    )
+    first = pack_cuboctahedral_particles(
+        inclusions, (20.0, 40.0, 20.0), seed=9173, layout_candidates=16
+    )
+    repeated = pack_cuboctahedral_particles(
+        inclusions, (20.0, 40.0, 20.0), seed=9173, layout_candidates=16
+    )
+    different = pack_cuboctahedral_particles(
+        inclusions, (20.0, 40.0, 20.0), seed=9174, layout_candidates=16
+    )
+
+    assert [slot.lower for slot in first.slots] == [
+        slot.lower for slot in repeated.slots
+    ]
+    assert [slot.lower for slot in first.slots] != [
+        slot.lower for slot in different.slots
+    ]
+    assert first.report["spatial_seed"] == 9173
 
 
 def test_cuboctahedral_packing_rejects_impossible_volume_and_elongated_input():

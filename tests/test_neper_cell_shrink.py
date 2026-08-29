@@ -295,7 +295,7 @@ def test_case_writer_uses_cuboctahedral_fallback_and_keeps_matrix(
 
     summary = generate_neper_cell_shrink_case(config, case, source, output)
 
-    assert summary["strategy"] == "cuboctahedral_guillotine_fallback"
+    assert summary["strategy"] == "randomized_cuboctahedral_guillotine_fallback"
     assert summary["maximum_aspect_ratio"] == pytest.approx(1.0)
     assert summary["matrix_explicitly_described"]
     assert "rounded capacity rejection" in summary["neper_cell_shrink_rejection"]

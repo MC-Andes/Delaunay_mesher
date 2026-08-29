@@ -21,6 +21,7 @@ from .neper_cell_shrink import (
 )
 from .neper_container_generation import generate_neper_container_tessellation
 from .size_sampling import SampleResult, sample_case
+from .spatial_validation import validate_spatial_distribution
 from .topology import build_topology
 from .validation import validate_geometry, validate_topology, write_json
 
@@ -135,6 +136,7 @@ def generate_neper_cell_shrink_case(
             sample.inclusions,
             config.box,
             tolerance=float(config.placement["tolerance"]),
+            seed=derive_subseed(case.seed, "cuboctahedral_spatial_placement"),
         )
         particles = fallback.particles
         placement_report = {
@@ -144,6 +146,13 @@ def generate_neper_cell_shrink_case(
                 copied_tessellation.relative_to(output)
             ),
         }
+        if (
+            "stratification_grid" in placement_report
+            and not placement_report.get("all_former_stratification_planes_crossed", False)
+        ):
+            raise NeperCellShrinkCliError(
+                "hard-particle diffusion left an artificial stratification plane"
+            )
     _write_sample(audit / "sampled_inclusions.csv", sample)
     write_json(audit / "resolved_config.json", config.to_dict())
     write_json(audit / "sample_report.json", sample.report)
@@ -163,6 +172,15 @@ def generate_neper_cell_shrink_case(
         minimum_feature_size=float(config.shape_generation["minimum_feature_size"]),
         overlap_tolerance=float(config.placement["tolerance"]),
     )
+    spatial_report = validate_spatial_distribution(particles, domain)
+    if not spatial_report["valid"]:
+        failed = [
+            name for name, passed in spatial_report["checks"].items() if not passed
+        ]
+        raise NeperCellShrinkCliError(
+            "spatial distribution failed anti-segregation gates: "
+            + ", ".join(failed)
+        )
     topology = build_topology(
         3,
         config.box,
@@ -197,10 +215,12 @@ def generate_neper_cell_shrink_case(
     validation_report = {
         "valid": True,
         "geometry": geometry_report,
+        "spatial_distribution": spatial_report,
         "topology": topology_report,
         "files": file_report,
     }
     write_json(audit / "validation_report.json", validation_report)
+    write_json(audit / "spatial_distribution_report.json", spatial_report)
     write_json(audit / "topology_report.json", topology_report)
     write_json(audit / "roundtrip_report.json", roundtrip_report)
     summary = {
@@ -219,6 +239,18 @@ def generate_neper_cell_shrink_case(
             "matrix_explicitly_described"
         ],
         "maximum_aspect_ratio": geometry_report["maximum_aspect_ratio"],
+        "maximum_absolute_size_axis_spearman": spatial_report[
+            "maximum_absolute_size_axis_spearman"
+        ],
+        "absolute_size_radial_spearman": spatial_report[
+            "absolute_size_radial_spearman"
+        ],
+        "size_quartile_octant_cramers_v": spatial_report[
+            "size_quartile_octant_bias_corrected_cramers_v"
+        ],
+        "grid_normalized_volume_cv": spatial_report[
+            "grid_normalized_volume_cv"
+        ],
         "face_count_is_reported_but_not_constrained": True,
         "minimum_face_count": geometry_report["minimum_particle_face_count"],
         "maximum_face_count": geometry_report["maximum_particle_face_count"],

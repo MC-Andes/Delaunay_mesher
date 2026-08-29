@@ -50,6 +50,9 @@ def test_campaign_runner_writes_manifest_summary_and_resumes(
         (case_dir / "audit/validation_report.json").write_text(
             json.dumps({"valid": True}), encoding="utf-8"
         )
+        (case_dir / "audit/spatial_distribution_report.json").write_text(
+            json.dumps({"valid": True}), encoding="utf-8"
+        )
         return {
             "case_id": case_id,
             "status": "ok",
