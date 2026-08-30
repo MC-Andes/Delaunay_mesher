@@ -1,0 +1,13 @@
+site_name: MC-Andes Delaunay Mesher
+site_description: Geometrías y mallas partícula-matriz reproducibles
+repo_url: https://github.com/MC-Andes/Delaunay_mesher
+repo_name: MC-Andes/Delaunay_mesher
+theme:
+  name: material
+nav:
+  - Inicio: index.md
+  - Reproducibilidad: reproducibility.md
+  - Desarrollo: development.md
+plugins:
+  - search
+strict: true

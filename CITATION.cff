@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using this metadata."
+title: "Delaunay mesher for particle-matrix computational mechanics"
+type: software
+authors:
+  - name: "MC-Andes contributors"
+version: 0.1.0
+repository-code: "https://github.com/MC-Andes/Delaunay_mesher"
+license: MIT

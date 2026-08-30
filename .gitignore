@@ -1,6 +1,8 @@
 .deps/
 .campaign_runtime/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .venv/
 __pycache__/
 neper_output/
@@ -10,10 +12,15 @@ test_output/
 *.pyc
 *.pos
 *.zip
-*.md
-!README.md
 visualizations/
 external_campaign*/
+site/
+
+# Documentos internos de investigación que no forman parte de la distribución
+/3D_PACKING_SOLVER_RESEARCH_AND_VALIDATION_PLAN.md
+/EXTERNAL_POSTPROCESSING_DESIGN_PLAN.md
+/NEPER_CELL_SHRINK_3D.md
+/PARTICLE_MATRIX_IMPLEMENTATION_HANDOFF.md
 
 
 # macOS y editores
