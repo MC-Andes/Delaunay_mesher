@@ -15,3 +15,4 @@ Los cambios notables se documentan aquí siguiendo
 ### Changed
 
 - El README declara gobernanza, soporte, licencia y excepciones técnicas.
+- Se actualiza pytest a 9.0.3 para corregir CVE-2025-71176.

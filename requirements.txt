@@ -3,4 +3,4 @@ gmsh==4.15.2
 meshio==5.3.5
 ninja==1.13.0
 numpy==2.0.2
-pytest==8.4.2
+pytest==9.0.3
