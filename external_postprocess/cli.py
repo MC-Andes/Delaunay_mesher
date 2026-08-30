@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import csv
 from dataclasses import asdict, is_dataclass
+import hashlib
 import json
 import math
+import os
 from pathlib import Path
+import re
 import sys
+import tempfile
 from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
 
 import numpy as np
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - campaign hosts are POSIX
+    fcntl = None
 
 from .boundary_conditions import apply_boundary_conditions
 from .campaign import CaseSpec, campaign_manifest, derive_subseed, expand_campaign
@@ -102,6 +112,9 @@ def _ensure_output_directory(path: Path, overwrite: bool) -> None:
 def _clean_known_outputs(directory: Path, *, campaign_case: bool) -> None:
     """Remove only files owned by this tool from an explicitly overwritten target."""
 
+    if campaign_case:
+        _assert_owned_case_tree_safe(directory)
+
     names = {
         "Input_nodos.txt", "input_elements.txt", "Input_caras.txt", "Input_aristas.txt",
         "preview.png", "preview.vtm", "preview_particles.vtp", "preview_domain.vtp",
@@ -113,6 +126,7 @@ def _clean_known_outputs(directory: Path, *, campaign_case: bool) -> None:
                 "audit/placement_report.json", "audit/section_report.json",
                 "audit/topology_report.json", "audit/validation_report.json",
                 "audit/roundtrip_report.json", "audit/failure_report.json",
+                "audit/completion_record.json",
             }
         )
     else:
@@ -127,6 +141,86 @@ def _clean_known_outputs(directory: Path, *, campaign_case: bool) -> None:
         path = directory / name
         if path.is_file() or path.is_symlink():
             path.unlink()
+
+
+def _assert_owned_case_tree_safe(case_dir: Path) -> None:
+    """Reject links and unexplained case-tree entries before any deletion."""
+
+    if case_dir.is_symlink():
+        raise ExternalPostprocessError(
+            f"Se rechaza el directorio de caso simbólico: {case_dir}"
+        )
+    if not case_dir.exists():
+        return
+    if not case_dir.is_dir():
+        raise ExternalPostprocessError(
+            f"La ruta de caso existente no es un directorio: {case_dir}"
+        )
+    root_files = {
+        "Input_nodos.txt",
+        "input_elements.txt",
+        "Input_caras.txt",
+        "Input_aristas.txt",
+        "preview.png",
+        "preview.vtm",
+        "preview_particles.vtp",
+        "preview_domain.vtp",
+    }
+    audit_files = {
+        "resolved_config.json",
+        "sampled_inclusions.csv",
+        "placement_report.json",
+        "section_report.json",
+        "topology_report.json",
+        "validation_report.json",
+        "roundtrip_report.json",
+        "failure_report.json",
+        "completion_record.json",
+    }
+    for entry in case_dir.iterdir():
+        if entry.is_symlink():
+            raise ExternalPostprocessError(
+                f"Se rechaza el enlace simbólico dentro del caso: {entry}"
+            )
+        if entry.name == "audit":
+            if not entry.is_dir():
+                raise ExternalPostprocessError(
+                    f"El audit del caso no es un directorio regular: {entry}"
+                )
+            for audit_entry in entry.iterdir():
+                if (
+                    audit_entry.is_symlink()
+                    or not audit_entry.is_file()
+                    or audit_entry.name not in audit_files
+                ):
+                    raise ExternalPostprocessError(
+                        f"El caso contiene un artefacto audit no administrado: {audit_entry}"
+                    )
+        elif not entry.is_file() or entry.name not in root_files:
+            raise ExternalPostprocessError(
+                f"El caso contiene un artefacto no administrado: {entry}"
+            )
+
+
+def _prepare_owned_case_for_regeneration(case_dir: Path) -> None:
+    """Clean only owned artifacts, then reject any unexplained residue."""
+
+    _assert_owned_case_tree_safe(case_dir)
+    if not case_dir.exists():
+        return
+    _clean_known_outputs(case_dir, campaign_case=True)
+    audit = case_dir / "audit"
+    if audit.is_dir() and not audit.is_symlink():
+        try:
+            audit.rmdir()
+        except OSError:
+            pass
+    residue = sorted(path.relative_to(case_dir).as_posix() for path in case_dir.rglob("*"))
+    if residue:
+        raise ExternalPostprocessError(
+            f"El caso {case_dir.name} contiene residuos no administrados; "
+            f"se rechaza regenerarlo: {residue[:8]}"
+        )
 
 
 def _write_inclusions(path: Path, sample: SampleResult) -> None:
@@ -195,12 +289,142 @@ def _place(config: CampaignConfig, case: CaseSpec, shapes: Sequence[ConvexPartic
         tolerance=float(config.placement["tolerance"]),
         relaxation_steps=int(config.placement["relaxation_steps"]),
     )
-    return place_shapes(
+    backend = str(config.placement.get("backend", "legacy_growth"))
+    if backend == "legacy_growth":
+        return place_shapes(
+            shapes,
+            _generation_lengths(config),
+            derive_subseed(case.seed, "placement"),
+            settings=options,
+        )
+
+    # Import the optional backend layer only when selected so existing callers
+    # retain the legacy import and execution path unchanged.
+    from .packing import solve_packing
+
+    if backend == "pybullet_sqp_exact":
+        # The production backend owns a single strict namespace.  Do not leak
+        # common placement values or settings belonging to blue_noise_fire.
+        backend_settings = dict(config.placement["pybullet_sqp_exact"])
+    else:
+        backend_settings = {
+            name: dict(config.placement[name])
+            for name in ("blue_noise", "fire", "rotations", "exact_finish")
+            if name in config.placement
+        }
+    return solve_packing(
         shapes,
         _generation_lengths(config),
         derive_subseed(case.seed, "placement"),
-        settings=options,
+        options,
+        backend=backend,
+        backend_settings=backend_settings,
     )
+
+
+def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
+    """Fail closed on the production backend's terminal evidence contract."""
+
+    if not isinstance(report, Mapping):
+        raise ValidationError(
+            "pybullet_sqp_exact rechazado antes de exportar: el reporte terminal "
+            "no es un mapping"
+        )
+    failures: list[str] = []
+    if report.get("success") is not True:
+        failures.append("success no es true")
+
+    scale = report.get("final_uniform_scale")
+    if (
+        isinstance(scale, bool)
+        or not isinstance(scale, (int, float, np.number))
+        or not math.isfinite(float(scale))
+        or float(scale) not in (1.0, 0.999)
+    ):
+        failures.append("final_uniform_scale no es 1.0 ni 0.999")
+
+    for name in (
+        "contact_count",
+        "wall_contact_count",
+        "sum_delta_squared",
+        "maximum_penetration",
+    ):
+        value = report.get(name)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float, np.number))
+            or not math.isfinite(float(value))
+            or float(value) != 0.0
+        ):
+            failures.append(f"{name} no es exactamente cero")
+
+    independent = report.get("independent_validation")
+    if not isinstance(independent, Mapping) or independent.get("valid") is not True:
+        failures.append("independent_validation.valid no es true")
+    preservation = report.get("identity_and_shape")
+    if not isinstance(preservation, Mapping) or preservation.get("valid") is not True:
+        failures.append("identity_and_shape.valid no es true")
+    elif isinstance(scale, (int, float, np.number)) and not isinstance(scale, bool):
+        if preservation.get("uniform_scale") != float(scale):
+            failures.append("identity_and_shape.uniform_scale no coincide")
+
+    full_scale_succeeded = report.get("full_scale_solver_succeeded")
+    relaxation = report.get("uniform_scale_relaxation")
+    if scale == 1.0:
+        if full_scale_succeeded is not True:
+            failures.append("full_scale_solver_succeeded no es true a escala 1")
+        if relaxation is not None:
+            failures.append("escala 1 no debe declarar relajación uniforme")
+    elif scale == 0.999:
+        relaxed_metrics = (
+            relaxation.get("final_metrics")
+            if isinstance(relaxation, Mapping)
+            else None
+        )
+        relaxed_independent = (
+            relaxation.get("independent_validation")
+            if isinstance(relaxation, Mapping)
+            else None
+        )
+        relaxed_audit = (
+            relaxation.get("uniform_scale_audit")
+            if isinstance(relaxation, Mapping)
+            else None
+        )
+        relaxed_zero = bool(
+            isinstance(relaxed_metrics, Mapping)
+            and set(relaxed_metrics)
+            == {
+                "contact_count",
+                "wall_contact_count",
+                "sum_delta_squared",
+                "maximum_penetration",
+            }
+            and all(
+                isinstance(relaxed_metrics[name], (int, float, np.number))
+                and not isinstance(relaxed_metrics[name], bool)
+                and math.isfinite(float(relaxed_metrics[name]))
+                and float(relaxed_metrics[name]) == 0.0
+                for name in relaxed_metrics
+            )
+        )
+        if full_scale_succeeded is not False:
+            failures.append("full_scale_solver_succeeded no es false a escala 0.999")
+        if not (
+            isinstance(relaxation, Mapping)
+            and relaxation.get("success") is True
+            and relaxation.get("uniform_scale") == 0.999
+            and relaxed_zero
+            and isinstance(relaxed_independent, Mapping)
+            and relaxed_independent.get("valid") is True
+            and isinstance(relaxed_audit, Mapping)
+            and relaxed_audit.get("valid") is True
+        ):
+            failures.append("evidencia de relajación uniforme 0.999 inválida")
+    if failures:
+        raise ValidationError(
+            "pybullet_sqp_exact rechazado antes de exportar: " + "; ".join(failures)
+        )
 
 
 def _export_and_roundtrip(
@@ -255,6 +479,7 @@ def generate_case(
     case_dir: Path,
     *,
     previews: bool = True,
+    write_completion: bool = True,
 ) -> dict[str, Any]:
     """Generate, validate, export, and read back one deterministic case."""
 
@@ -276,6 +501,9 @@ def generate_case(
         write_json(audit / "placement_report.json", exc.report)
         raise
     write_json(audit / "placement_report.json", placement.report)
+    placement_backend = str(config.placement.get("backend", "legacy_growth"))
+    if placement_backend == "pybullet_sqp_exact":
+        _validate_pybullet_sqp_exact_report(placement.report)
     domain = _lengths(config)
     particles: Sequence[object] = placement.particles
     expected_elongated_fraction: float | None = sample.report.target_elongated_fraction
@@ -360,7 +588,7 @@ def generate_case(
     }
     write_json(audit / "validation_report.json", validation_report)
     write_json(audit / "roundtrip_report.json", roundtrip_report)
-    return {
+    row = {
         "case_id": case.case_id,
         "status": "ok",
         "seed": case.seed,
@@ -374,6 +602,20 @@ def generate_case(
         "element_count": len(topology.elements),
         "files": files,
     }
+    if placement_backend == "pybullet_sqp_exact":
+        row.update(
+            {
+                "placement_backend": placement_backend,
+                "final_uniform_scale": placement.report["final_uniform_scale"],
+                "contact_count": placement.report["contact_count"],
+                "wall_contact_count": placement.report["wall_contact_count"],
+                "sum_delta_squared": placement.report["sum_delta_squared"],
+                "maximum_penetration": placement.report["maximum_penetration"],
+            }
+        )
+    if write_completion:
+        _write_completion_record(case_dir, row, placement_backend, config, case)
+    return row
 
 
 _SUMMARY_FIELDS = (
@@ -388,38 +630,523 @@ _SUMMARY_FIELDS = (
     "realized_elongated_fraction",
     "node_count",
     "element_count",
+    "placement_backend",
+    "final_uniform_scale",
+    "contact_count",
+    "wall_contact_count",
+    "sum_delta_squared",
+    "maximum_penetration",
     "error",
 )
 
+_COMPLETION_COMMON_FILES = (
+    "audit/resolved_config.json",
+    "audit/sampled_inclusions.csv",
+    "audit/placement_report.json",
+    "audit/topology_report.json",
+    "audit/validation_report.json",
+    "audit/roundtrip_report.json",
+)
+
+
+def _completion_files(dimension: int) -> tuple[str, ...]:
+    exported = (
+        ("Input_nodos.txt", "input_elements.txt")
+        if dimension == 2
+        else (
+            "Input_nodos.txt",
+            "input_elements.txt",
+            "Input_caras.txt",
+            "Input_aristas.txt",
+        )
+    )
+    return exported + _COMPLETION_COMMON_FILES
+
+
+def _json_digest(value: object) -> str:
+    encoded = json.dumps(
+        _jsonable(value), ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    ).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _regular_file_sha256(path: Path) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"completion artifact is not a regular file: {path}")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _summary_row_payload(row: Mapping[str, object]) -> dict[str, str]:
+    return {
+        field: "" if row.get(field, "") is None else str(row.get(field, ""))
+        for field in _SUMMARY_FIELDS
+    }
+
+
+def _write_completion_record(
+    case_dir: Path,
+    row: Mapping[str, object],
+    backend: str,
+    config: CampaignConfig,
+    case: CaseSpec,
+) -> None:
+    files, directories = _case_completion_tree(case_dir)
+    required = set(_completion_files(config.dimension))
+    if not required.issubset(files):
+        raise ValueError("completion tree is missing required generated artifacts")
+    write_json(
+        case_dir / "audit" / "completion_record.json",
+        {
+            "format_version": 1,
+            "case_id": case.case_id,
+            "backend": backend,
+            "resolved_config_sha256": _json_digest(config.to_dict()),
+            "row": _summary_row_payload(row),
+            "row_sha256": _json_digest(_summary_row_payload(row)),
+            "files": files,
+            "directories": directories,
+        },
+    )
+
+
+def _case_completion_tree(case_dir: Path) -> tuple[dict[str, str], list[str]]:
+    files: dict[str, str] = {}
+    directories: list[str] = []
+    for path in sorted(case_dir.rglob("*")):
+        relative = path.relative_to(case_dir).as_posix()
+        if relative == "audit/completion_record.json":
+            continue
+        if path.is_symlink():
+            raise ValueError(f"symlink is forbidden in completion tree: {path}")
+        if path.is_dir():
+            directories.append(relative)
+        elif path.is_file():
+            files[relative] = _regular_file_sha256(path)
+        else:
+            raise ValueError(f"unsupported entry in completion tree: {path}")
+    return files, directories
+
 
 def _write_summary(path: Path, rows: Sequence[Mapping[str, object]]) -> None:
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=_SUMMARY_FIELDS, extrasaction="ignore", lineterminator="\n")
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({field: row.get(field, "") for field in _SUMMARY_FIELDS})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            newline="",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary_name = handle.name
+            writer = csv.DictWriter(
+                handle,
+                fieldnames=_SUMMARY_FIELDS,
+                extrasaction="ignore",
+                lineterminator="\n",
+            )
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(
+                    {field: row.get(field, "") for field in _SUMMARY_FIELDS}
+                )
+            handle.flush()
+            os.fsync(handle.fileno())
+        Path(temporary_name).replace(path)
+    finally:
+        if temporary_name is not None:
+            temporary = Path(temporary_name)
+            if temporary.exists():
+                temporary.unlink()
 
 
-def _load_resumable_rows(outdir: Path) -> dict[str, dict[str, object]]:
-    """Load only rows whose case still has a valid completion marker."""
+def _write_manifest(path: Path, value: Mapping[str, object]) -> None:
+    """Atomically replace a regular manifest without following a symlink."""
+
+    if path.is_symlink():
+        raise ExternalPostprocessError(
+            f"Se rechaza el manifiesto de campaña simbólico: {path}"
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary_name = handle.name
+            json.dump(_jsonable(value), handle, ensure_ascii=False, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        Path(temporary_name).replace(path)
+    finally:
+        if temporary_name is not None:
+            temporary = Path(temporary_name)
+            if temporary.exists():
+                temporary.unlink()
+
+
+def _preflight_campaign_control_files(outdir: Path) -> None:
+    for name, label in (
+        ("campaign_manifest.json", "manifiesto"),
+        ("campaign_summary.csv", "resumen"),
+    ):
+        path = outdir / name
+        if path.is_symlink():
+            raise ExternalPostprocessError(
+                f"Se rechaza el {label} de campaña simbólico: {path}"
+            )
+
+
+def _read_regular_json(path: Path) -> dict[str, Any]:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"resume artifact is not a regular file: {path}")
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError(f"resume artifact is not a JSON object: {path}")
+    return value
+
+
+def _valid_resumable_case(
+    *,
+    outdir: Path,
+    row: Mapping[str, str],
+    config: CampaignConfig,
+    case: CaseSpec,
+) -> bool:
+    try:
+        case_dir = outdir / "cases" / case.case_id
+        audit = case_dir / "audit"
+        if case_dir.is_symlink() or audit.is_symlink():
+            return False
+        completion_files = _completion_files(config.dimension)
+        allowed_files = set(completion_files) | {
+            "audit/completion_record.json",
+            "audit/section_report.json",
+            "preview.png",
+            "preview.vtm",
+            "preview_particles.vtp",
+            "preview_domain.vtp",
+        }
+        completion = _read_regular_json(audit / "completion_record.json")
+        if (
+            completion.get("format_version") != 1
+            or completion.get("case_id") != case.case_id
+            or completion.get("backend")
+            != str(config.placement.get("backend", "legacy_growth"))
+            or completion.get("resolved_config_sha256")
+            != _json_digest(config.to_dict())
+        ):
+            return False
+        row_payload = _summary_row_payload(row)
+        if completion.get("row") != row_payload:
+            return False
+        if completion.get("row_sha256") != _json_digest(row_payload):
+            return False
+        expected_files = completion.get("files")
+        expected_directories = completion.get("directories")
+        if (
+            not isinstance(expected_files, dict)
+            or not isinstance(expected_directories, list)
+            or not set(completion_files).issubset(expected_files)
+            or not set(expected_files).issubset(allowed_files)
+            or expected_directories != ["audit"]
+        ):
+            return False
+        actual_files, actual_directories = _case_completion_tree(case_dir)
+        if actual_directories != expected_directories or actual_files != expected_files:
+            return False
+
+        resolved = _read_regular_json(audit / "resolved_config.json")
+        if resolved.get("case") != case.to_dict():
+            return False
+        for key, value in config.to_dict().items():
+            if resolved.get(key) != _jsonable(value):
+                return False
+        placement = _read_regular_json(audit / "placement_report.json")
+        validation = _read_regular_json(audit / "validation_report.json")
+        topology = _read_regular_json(audit / "topology_report.json")
+        roundtrip = _read_regular_json(audit / "roundtrip_report.json")
+        if validation.get("valid") is not True or roundtrip.get("valid") is not True:
+            return False
+        if topology.get("valid") is not True:
+            return False
+        for section in ("geometry", "topology", "files"):
+            value = validation.get(section)
+            if not isinstance(value, Mapping) or value.get("valid") is not True:
+                return False
+        if row.get("case_id") != case.case_id or row.get("status") != "ok":
+            return False
+        if row.get("seed") != str(case.seed):
+            return False
+        backend = str(config.placement.get("backend", "legacy_growth"))
+        if backend == "pybullet_sqp_exact":
+            _validate_pybullet_sqp_exact_report(placement)
+            if row.get("placement_backend") != backend:
+                return False
+            for field in (
+                "final_uniform_scale",
+                "contact_count",
+                "wall_contact_count",
+                "sum_delta_squared",
+                "maximum_penetration",
+            ):
+                if float(row.get(field, "nan")) != float(placement[field]):
+                    return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return False
+
+
+def _load_resumable_rows(
+    outdir: Path,
+    *,
+    config: CampaignConfig,
+    cases: Mapping[str, CaseSpec],
+) -> dict[str, dict[str, object]]:
+    """Load only cryptographically and semantically complete case rows."""
 
     summary = outdir / "campaign_summary.csv"
+    if summary.is_symlink():
+        raise ExternalPostprocessError(
+            f"Se rechaza el resumen de campaña simbólico: {summary}"
+        )
     if not summary.is_file():
         return {}
     completed: dict[str, dict[str, object]] = {}
+    seen: set[str] = set()
     with summary.open("r", encoding="utf-8", newline="") as handle:
         for row in csv.DictReader(handle):
             case_id = row.get("case_id", "")
-            marker = outdir / "cases" / case_id / "audit" / "validation_report.json"
-            if row.get("status") != "ok" or not case_id or not marker.is_file():
+            if case_id in seen:
+                raise ExternalPostprocessError(
+                    f"campaign_summary.csv contiene un case_id duplicado: {case_id}"
+                )
+            seen.add(case_id)
+            case = cases.get(case_id)
+            if row.get("status") != "ok" or case is None:
                 continue
-            try:
-                report = json.loads(marker.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if isinstance(report, dict) and report.get("valid") is True:
+            if _valid_resumable_case(
+                outdir=outdir, row=row, config=config, case=case
+            ):
                 completed[case_id] = dict(row)
     return completed
+
+
+def _isolated_canary_path_allowed(
+    *, repository: Path, requested_outdir: Path, resolved_outdir: Path, case_id: str
+) -> bool:
+    approved_root = (
+        repository / "output" / "packing_research" / "gate_e" / "cli_canaries"
+    )
+    lexical = Path(
+        os.path.abspath(os.path.expanduser(os.fspath(requested_outdir)))
+    )
+    if lexical.is_symlink():
+        return False
+    if lexical.parent != approved_root:
+        return False
+    if re.fullmatch(rf"{re.escape(case_id)}_run[0-9]{{2}}", lexical.name) is None:
+        return False
+    current = approved_root
+    while current != repository:
+        if current.is_symlink():
+            return False
+        current = current.parent
+    if current != repository or repository.is_symlink():
+        return False
+    resolved_approved = approved_root.resolve(strict=False)
+    if resolved_outdir.parent != resolved_approved:
+        return False
+    official = (repository / "output" / "external_campaign_3d_w100").resolve(
+        strict=False
+    )
+    if (
+        resolved_outdir == official
+        or official in resolved_outdir.parents
+        or resolved_outdir in official.parents
+    ):
+        return False
+    return not resolved_outdir.exists()
+
+
+def _inside_official_campaign_tree(path: str | Path) -> bool:
+    repository = Path(__file__).resolve().parents[1]
+    official = (repository / "output" / "external_campaign_3d_w100").resolve(
+        strict=False
+    )
+    candidate = Path(path).expanduser().resolve(strict=False)
+    return candidate == official or official in candidate.parents
+
+
+def _production_campaign_access(
+    *,
+    args: argparse.Namespace,
+    config: CampaignConfig,
+    outdir: Path,
+    selected: Sequence[CaseSpec],
+) -> dict[str, Any] | None:
+    """Enforce Gate E before a production campaign can touch its output.
+
+    Exactly one explicitly named case may run without an authorization only in
+    a path that does not yet exist.  This narrow exception is the isolated
+    canary path; it cannot resume, overwrite, use ``--limit``, or reach the
+    official campaign directory.
+    """
+
+    backend = str(config.placement.get("backend", "legacy_growth"))
+    authorization = getattr(args, "authorization", None)
+    repository = Path(__file__).resolve().parents[1]
+    official_root = (repository / "output" / "external_campaign_3d_w100").resolve(
+        strict=False
+    )
+    overlaps_official = (
+        outdir == official_root
+        or official_root in outdir.parents
+        or outdir in official_root.parents
+    )
+    if overlaps_official and (backend != "pybullet_sqp_exact" or authorization is None):
+        raise ExternalPostprocessError(
+            "El output oficial y todos sus descendientes están protegidos: "
+            "solo pybullet_sqp_exact con una autorización válida de Puerta E puede accederlos"
+        )
+    if backend != "pybullet_sqp_exact":
+        if authorization is not None:
+            raise ExternalPostprocessError(
+                "--authorization solo aplica al backend pybullet_sqp_exact"
+            )
+        return None
+
+    from .gate_e_authorization import (
+        PRODUCTION_CONFIG_RELATIVE,
+        PRODUCTION_CONFIG_SHA256,
+    )
+
+    expected_config = repository.joinpath(*PRODUCTION_CONFIG_RELATIVE.parts)
+    raw_config = Path(
+        os.path.abspath(os.path.expanduser(os.fspath(args.config)))
+    )
+    supplied_config = raw_config.resolve(strict=False)
+    if (
+        supplied_config != expected_config
+        or raw_config.is_symlink()
+        or not supplied_config.is_file()
+        or hashlib.sha256(supplied_config.read_bytes()).hexdigest()
+        != PRODUCTION_CONFIG_SHA256
+    ):
+        raise ExternalPostprocessError(
+            "pybullet_sqp_exact requiere la configuración productiva exacta y su SHA-256 aprobado"
+        )
+
+    if args.overwrite:
+        raise ExternalPostprocessError(
+            "pybullet_sqp_exact rechaza --overwrite: los casos históricos "
+            "protegidos nunca pueden limpiarse ni regenerarse"
+        )
+
+    explicit_cases = tuple(args.case or ())
+    case_id = explicit_cases[0] if len(explicit_cases) == 1 else ""
+    isolated_canary = (
+        len(explicit_cases) == 1
+        and len(selected) == 1
+        and args.limit is None
+        and not args.resume
+        and _isolated_canary_path_allowed(
+            repository=repository,
+            requested_outdir=args.outdir,
+            resolved_outdir=outdir,
+            case_id=case_id,
+        )
+    )
+    if authorization is None:
+        if not isolated_canary:
+            raise ExternalPostprocessError(
+                "Puerta E cerrada: pybullet_sqp_exact requiere --authorization "
+                "para selección múltiple/completa, --limit, salidas existentes "
+                "o --resume. Solo se permite un --case aislado en un outdir nuevo "
+                "output/packing_research/gate_e/cli_canaries/<case_id>_runNN."
+            )
+        return {
+            "mode": "isolated_canary",
+            "campaign_execution_allowed": False,
+            "protected_case_ids": [],
+            "protected_case_rows": [],
+        }
+
+    expected_cases = tuple(expand_campaign(config))
+    if (
+        outdir != official_root
+        or not args.resume
+        or bool(explicit_cases)
+        or args.limit is not None
+        or len(selected) != 72
+        or tuple(case.case_id for case in selected)
+        != tuple(case.case_id for case in expected_cases)
+    ):
+        raise ExternalPostprocessError(
+            "La autorización de Puerta E solo permite reanudar la selección "
+            "productiva completa e implícita de 72 casos en el outdir oficial: "
+            "use --resume sin --case, --limit ni --overwrite"
+        )
+    _preflight_campaign_control_files(outdir)
+
+    from .gate_e_authorization import (
+        GateEAuthorizationError,
+        validate_gate_e_authorization,
+    )
+
+    try:
+        validated = validate_gate_e_authorization(
+            authorization_path=authorization,
+            repository_root=Path(__file__).resolve().parents[1],
+            production_config=args.config,
+            campaign_outdir=outdir,
+            backend=backend,
+        )
+    except GateEAuthorizationError as exc:
+        raise ExternalPostprocessError(
+            f"Autorización de Puerta E rechazada: {exc}"
+        ) from exc
+    validated["mode"] = "authorized_campaign"
+    return validated
+
+
+@contextmanager
+def _campaign_execution_lock(outdir: Path, *, enabled: bool):
+    if not enabled:
+        yield
+        return
+    if fcntl is None:
+        raise ExternalPostprocessError(
+            "No está disponible el lock POSIX obligatorio de la campaña productiva"
+        )
+    lock_path = outdir / ".gate_e_campaign.lock"
+    if lock_path.is_symlink():
+        raise ExternalPostprocessError(f"Se rechaza el lock simbólico: {lock_path}")
+    flags = os.O_RDWR | os.O_CREAT
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(lock_path, flags, 0o600)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ExternalPostprocessError(
+                "Otra ejecución de la campaña productiva mantiene el lock exclusivo"
+            ) from exc
+        yield
+    finally:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
 
 
 def generate_campaign_command(args: argparse.Namespace) -> int:
@@ -441,13 +1168,49 @@ def generate_campaign_command(args: argparse.Namespace) -> int:
     if not selected:
         raise ExternalPostprocessError("La selección no contiene casos")
 
+    outdir = Path(args.outdir).resolve()
+    production_access = _production_campaign_access(
+        args=args,
+        config=config,
+        outdir=outdir,
+        selected=selected,
+    )
+
+    with _campaign_execution_lock(
+        outdir,
+        enabled=(
+            production_access is not None
+            and production_access.get("mode") == "authorized_campaign"
+        ),
+    ):
+        return _generate_campaign_prevalidated(
+            args=args,
+            config=config,
+            all_cases=all_cases,
+            selected=selected,
+            outdir=outdir,
+            production_access=production_access,
+        )
+
+
+def _generate_campaign_prevalidated(
+    *,
+    args: argparse.Namespace,
+    config: CampaignConfig,
+    all_cases: Sequence[CaseSpec],
+    selected: Sequence[CaseSpec],
+    outdir: Path,
+    production_access: Mapping[str, Any] | None,
+) -> int:
+
+    _preflight_campaign_control_files(outdir)
+
     # Mandatory feasibility gate: no case directory is created until all
     # selected size distributions have passed the configured policy.
     sampled: dict[str, SampleResult] = {}
     for case in selected:
         sampled[case.case_id] = sample_case(config, case)
 
-    outdir = Path(args.outdir).resolve()
     _ensure_output_directory(outdir, args.overwrite or args.resume)
     if args.overwrite:
         for name in ("campaign_manifest.json", "campaign_summary.csv"):
@@ -458,30 +1221,76 @@ def generate_campaign_command(args: argparse.Namespace) -> int:
         if cases_root.is_dir():
             for previous_case in cases_root.iterdir():
                 if previous_case.is_symlink() or not previous_case.is_dir():
-                    continue
-                _clean_known_outputs(previous_case, campaign_case=True)
-                try:
-                    (previous_case / "audit").rmdir()
-                except OSError:
-                    pass
+                    raise ExternalPostprocessError(
+                        f"Se rechaza la entrada de caso insegura: {previous_case}"
+                    )
+                _prepare_owned_case_for_regeneration(previous_case)
                 try:
                     previous_case.rmdir()
                 except OSError:
                     pass
-    resumable = _load_resumable_rows(outdir) if args.resume else {}
+    resumable = (
+        _load_resumable_rows(
+            outdir,
+            config=config,
+            cases={case.case_id: case for case in all_cases},
+        )
+        if args.resume
+        else {}
+    )
+    protected_rows: dict[str, dict[str, Any]] = {}
+    if production_access is not None:
+        protected_rows = {
+            str(row["case_id"]): dict(row)
+            for row in production_access.get("protected_case_rows", ())
+        }
     rows: list[dict[str, Any]] = []
+    authorized_campaign = (
+        production_access is not None
+        and production_access.get("mode") == "authorized_campaign"
+    )
+
+    def validate_runtime_binding() -> None:
+        if not authorized_campaign:
+            return
+        from .gate_e_authorization import (
+            GateEAuthorizationError,
+            validate_authorized_runtime_binding,
+        )
+
+        try:
+            validate_authorized_runtime_binding(
+                authorization=production_access,
+                repository_root=Path(__file__).resolve().parents[1],
+                production_config=args.config,
+            )
+        except GateEAuthorizationError as exc:
+            raise ExternalPostprocessError(
+                f"Binding de ejecución autorizado cambió: {exc}"
+            ) from exc
+
     for case in selected:
         case_dir = outdir / "cases" / case.case_id
         if case_dir.is_symlink():
             raise ExternalPostprocessError(
                 f"Se rechaza el directorio de caso simbólico: {case_dir}"
             )
+        if case.case_id in protected_rows:
+            # The Gate-E preflight already verified every byte below this case
+            # directory.  Reuse the authorized historical row even if an
+            # interrupted newer summary no longer contains it.
+            rows.append(protected_rows[case.case_id])
+            _write_summary(outdir / "campaign_summary.csv", rows)
+            continue
         if case.case_id in resumable:
             rows.append(resumable[case.case_id])
             _write_summary(outdir / "campaign_summary.csv", rows)
             continue
         if args.overwrite or args.resume:
-            _clean_known_outputs(case_dir, campaign_case=True)
+            _prepare_owned_case_for_regeneration(case_dir)
+        # Recheck the mutable code/venv binding after all skip decisions and
+        # immediately before entering a potentially long solver invocation.
+        validate_runtime_binding()
         try:
             row = generate_case(
                 config,
@@ -489,9 +1298,8 @@ def generate_campaign_command(args: argparse.Namespace) -> int:
                 sampled[case.case_id],
                 case_dir,
                 previews=not args.no_previews,
+                write_completion=not authorized_campaign,
             )
-            rows.append(row)
-            _write_summary(outdir / "campaign_summary.csv", rows)
         except Exception as exc:
             failure = {
                 "case_id": case.case_id,
@@ -504,6 +1312,51 @@ def generate_campaign_command(args: argparse.Namespace) -> int:
             _write_summary(outdir / "campaign_summary.csv", rows)
             if not args.continue_on_error:
                 raise
+            continue
+        if authorized_campaign:
+            try:
+                # A case is not accepted until the exact source and live
+                # workers still match the authorization after the solver.
+                validate_runtime_binding()
+            except ExternalPostprocessError as exc:
+                failure = {
+                    "case_id": case.case_id,
+                    "status": "failed",
+                    "seed": case.seed,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "reason": "authorized_runtime_binding_changed",
+                }
+                rows.append(failure)
+                write_json(case_dir / "audit" / "failure_report.json", failure)
+                _write_summary(outdir / "campaign_summary.csv", rows)
+                # Binding drift is an interlock failure, never a recoverable
+                # per-case failure, even under --continue-on-error.
+                raise
+            _write_completion_record(
+                case_dir,
+                row,
+                str(config.placement.get("backend", "legacy_growth")),
+                config,
+                case,
+            )
+        rows.append(row)
+        _write_summary(outdir / "campaign_summary.csv", rows)
+    if authorized_campaign:
+        from .gate_e_authorization import (
+            GateEAuthorizationError,
+            verify_authorized_historical_inventory,
+        )
+
+        try:
+            verify_authorized_historical_inventory(
+                authorization=production_access,
+                repository_root=Path(__file__).resolve().parents[1],
+                campaign_outdir=outdir,
+            )
+        except GateEAuthorizationError as exc:
+            raise ExternalPostprocessError(
+                f"Inventario histórico cambió durante la campaña: {exc}"
+            ) from exc
     manifest = campaign_manifest(config)
     manifest.update(
         {
@@ -516,7 +1369,26 @@ def generate_campaign_command(args: argparse.Namespace) -> int:
             "resolved_config": config.to_dict(),
         }
     )
-    write_json(outdir / "campaign_manifest.json", manifest)
+    if production_access is not None:
+        mode = production_access["mode"]
+        manifest["gate_e_execution"] = {
+            "mode": mode,
+            "campaign_execution_allowed": production_access.get(
+                "campaign_execution_allowed"
+            ),
+            "authorization_file_sha256": production_access.get(
+                "authorization_file_sha256"
+            ),
+            "protected_case_ids": list(
+                production_access.get("protected_case_ids", ())
+            ),
+            "provenance": (
+                "mixed_preserved_historical_and_pybullet_sqp_exact"
+                if mode == "authorized_campaign"
+                else "isolated_pybullet_sqp_exact_canary"
+            ),
+        }
+    _write_manifest(outdir / "campaign_manifest.json", manifest)
     _write_summary(outdir / "campaign_summary.csv", rows)
     if any(row["status"] != "ok" for row in rows):
         raise ExternalPostprocessError("Uno o más casos fallaron; revise campaign_summary.csv")
@@ -692,6 +1564,11 @@ def _existing_particles(raw: Mapping[str, Any], dimension: int, scale: float) ->
 
 
 def export_existing_command(args: argparse.Namespace) -> int:
+    if _inside_official_campaign_tree(args.outdir):
+        raise ExternalPostprocessError(
+            "export-existing no puede escribir en el árbol oficial protegido; "
+            "Puerta E solo autoriza generate-campaign con pybullet_sqp_exact"
+        )
     result_dir = Path(args.result_dir).resolve()
     source_path, geometry = _existing_source(result_dir)
     export_config = _read_json_object(Path(args.config).resolve())
@@ -774,6 +1651,11 @@ def build_parser() -> argparse.ArgumentParser:
     generate = subparsers.add_parser("generate-campaign", help="Generar la campaña canónica de 72 casos")
     generate.add_argument("--config", type=Path, required=True)
     generate.add_argument("--outdir", type=Path, required=True)
+    generate.add_argument(
+        "--authorization",
+        type=Path,
+        help="Autorización atómica de Puerta E (obligatoria para campaña/resume pybullet_sqp_exact)",
+    )
     generate.add_argument("--case", action="append", help="Limitar a un case_id; se puede repetir")
     generate.add_argument("--limit", type=int, help="Generar solo los primeros N casos seleccionados")
     output_mode = generate.add_mutually_exclusive_group()

@@ -423,31 +423,55 @@ def _penetration_axis(
         >= radius_first + radius_second + clearance + tolerance
     ):
         return None
-    if first.dimension == 2:
-        candidate_axes = np.vstack((first._sat_face_axes, second._sat_face_axes))
-    else:
-        edge_axes = np.cross(
+    def project_axes(candidate_axes: np.ndarray):
+        norms = np.linalg.norm(candidate_axes, axis=1)
+        usable = norms > max(_EPS, tolerance * 1.0e-3)
+        axes = candidate_axes[usable] / norms[usable, None]
+        if not len(axes):
+            empty = np.empty(0, dtype=float)
+            return axes, empty, empty, empty
+        projection_a = np.einsum(
+            "ij,kj->ik", first.vertices, axes, optimize=False
+        )
+        projection_b = np.einsum(
+            "ij,kj->ik", second.vertices, axes, optimize=False
+        )
+        minimum_a = np.min(projection_a, axis=0)
+        maximum_a = np.max(projection_a, axis=0)
+        minimum_b = np.min(projection_b, axis=0)
+        maximum_b = np.max(projection_b, axis=0)
+        negative = maximum_a - minimum_b + clearance
+        positive = maximum_b - minimum_a + clearance
+        return axes, negative, positive, np.minimum(negative, positive)
+
+    face_axes, face_negative, face_positive, face_depths = project_axes(
+        np.vstack((first._sat_face_axes, second._sat_face_axes))
+    )
+    if np.any(face_depths <= tolerance):
+        return None
+    axes = face_axes
+    negative_depths = face_negative
+    positive_depths = face_positive
+    depths = face_depths
+    if first.dimension == 3:
+        # Most conservative AABB neighbours are separated by a face normal.
+        # Construct the much larger edge-cross set only after those cheaper
+        # axes fail to separate.  Concatenating in the original face→edge order
+        # preserves MTV tie-breaking for true contacts.
+        edge_candidates = np.cross(
             first._sat_edge_vectors[:, None, :],
             second._sat_edge_vectors[None, :, :],
         ).reshape(-1, 3)
-        candidate_axes = np.vstack(
-            (first._sat_face_axes, second._sat_face_axes, edge_axes)
+        edge_axes, edge_negative, edge_positive, edge_depths = project_axes(
+            edge_candidates
         )
-    norms = np.linalg.norm(candidate_axes, axis=1)
-    usable = norms > max(_EPS, tolerance * 1.0e-3)
-    if not np.any(usable):
-        return None
-    axes = candidate_axes[usable] / norms[usable, None]
-    projection_a = np.einsum("ij,kj->ik", first.vertices, axes, optimize=False)
-    projection_b = np.einsum("ij,kj->ik", second.vertices, axes, optimize=False)
-    minimum_a = np.min(projection_a, axis=0)
-    maximum_a = np.max(projection_a, axis=0)
-    minimum_b = np.min(projection_b, axis=0)
-    maximum_b = np.max(projection_b, axis=0)
-    negative_depths = maximum_a - minimum_b + clearance
-    positive_depths = maximum_b - minimum_a + clearance
-    depths = np.minimum(negative_depths, positive_depths)
-    if np.any(depths <= tolerance):
+        if np.any(edge_depths <= tolerance):
+            return None
+        axes = np.vstack((face_axes, edge_axes))
+        negative_depths = np.concatenate((face_negative, edge_negative))
+        positive_depths = np.concatenate((face_positive, edge_positive))
+        depths = np.concatenate((face_depths, edge_depths))
+    if not len(axes):
         return None
     best_index = int(np.argmin(depths))
     best_axis = axes[best_index]

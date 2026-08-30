@@ -108,6 +108,49 @@ def test_resume_keeps_completed_case_and_rebuilds_manifest(tmp_path: Path) -> No
     assert manifest["failed_case_count"] == 0
 
 
+def test_resume_fails_closed_on_unmanaged_case_residue(tmp_path: Path) -> None:
+    outdir = tmp_path / "campaign"
+    arguments = [
+        "generate-campaign",
+        "--config",
+        str(ROOT / "examples/external_campaign.json"),
+        "--outdir",
+        str(outdir),
+        "--case",
+        "CA1_A2_G1_R01",
+        "--no-previews",
+    ]
+    assert main(arguments) == 0
+    unknown = outdir / "cases/CA1_A2_G1_R01/user-owned.bin"
+    unknown.write_bytes(b"do not mix or delete")
+
+    assert main([*arguments, "--resume"]) == 2
+    assert unknown.read_bytes() == b"do not mix or delete"
+
+
+def test_resume_rejects_duplicate_summary_case_ids(tmp_path: Path) -> None:
+    outdir = tmp_path / "campaign"
+    arguments = [
+        "generate-campaign",
+        "--config",
+        str(ROOT / "examples/external_campaign.json"),
+        "--outdir",
+        str(outdir),
+        "--case",
+        "CA1_A2_G1_R01",
+        "--no-previews",
+    ]
+    assert main(arguments) == 0
+    summary = outdir / "campaign_summary.csv"
+    lines = summary.read_text(encoding="utf-8").splitlines()
+    summary.write_text("\n".join([*lines, lines[-1]]) + "\n", encoding="utf-8")
+    marker = outdir / "cases/CA1_A2_G1_R01/audit/placement_report.json"
+    before = marker.read_bytes()
+
+    assert main([*arguments, "--resume"]) == 2
+    assert marker.read_bytes() == before
+
+
 def test_generated_campaign_rejects_unsupported_partition_before_writing(tmp_path: Path) -> None:
     raw = json.loads((ROOT / "examples" / "external_campaign.json").read_text())
     raw["topology_profile"] = "conforming_partition"

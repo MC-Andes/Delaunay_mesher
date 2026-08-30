@@ -8,7 +8,7 @@ tables, while tables supplied by a caller must match the design plan.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 import json
 import math
@@ -56,6 +56,26 @@ def _positive_float(value: Any, context: str) -> float:
 
 def _compact_number(value: float) -> str:
     return format(value, ".15g")
+
+
+def _freeze_json(value: Any) -> Any:
+    """Recursively freeze a resolved JSON-like settings tree."""
+
+    if isinstance(value, Mapping):
+        return MappingProxyType({str(key): _freeze_json(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_json(item) for item in value)
+    return value
+
+
+def _thaw_json(value: Any) -> Any:
+    """Return a JSON-serializable copy of a recursively frozen settings tree."""
+
+    if isinstance(value, Mapping):
+        return {str(key): _thaw_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_thaw_json(item) for item in value]
+    return value
 
 
 @dataclass(frozen=True)
@@ -335,8 +355,9 @@ class CampaignConfig:
             "regular_aspect_ratio_range": (1.0, 1.35),
         }
     )
-    placement: Mapping[str, float | int] = MappingProxyType(
+    placement: Mapping[str, Any] = MappingProxyType(
         {
+            "backend": "legacy_growth",
             "max_attempts_per_particle": 2000,
             "max_restarts": 20,
             "clearance": 0.0,
@@ -427,6 +448,13 @@ class CampaignConfig:
         )
         shape_generation = _validated_shape_generation(self.shape_generation)
         placement = _validated_placement(self.placement)
+        if (
+            placement["backend"] == "pybullet_sqp_exact"
+            and self.dimension != 3
+        ):
+            raise ConfigError(
+                "placement.backend='pybullet_sqp_exact' is supported only for dimension=3"
+            )
         decisions = _resolved_decisions(self, self.decisions)
 
         object.__setattr__(self, "coarse_aggregate", coarse)
@@ -551,7 +579,7 @@ class CampaignConfig:
                 "regions": [dict(region) for region in self.boundary_conditions.regions],
             },
             "shape_generation": dict(self.shape_generation),
-            "placement": dict(self.placement),
+            "placement": _thaw_json(self.placement),
             "decisions": dict(self.decisions),
         }
 
@@ -1036,20 +1064,45 @@ def _validated_shape_generation(
     return MappingProxyType(result)
 
 
-def _validated_placement(value: Mapping[str, Any]) -> Mapping[str, float | int]:
+def _validated_placement(value: Mapping[str, Any]) -> Mapping[str, Any]:
     allowed = {
+        "backend",
+        "max_attempts_per_particle",
+        "max_restarts",
+        "clearance",
+        "tolerance",
+        "relaxation_steps",
+        "blue_noise",
+        "fire",
+        "rotations",
+        "rotation",
+        "exact_finish",
+        "exact",
+        "pybullet_sqp_exact",
+    }
+    _reject_unknown(value, allowed, "placement")
+    required = {
         "max_attempts_per_particle",
         "max_restarts",
         "clearance",
         "tolerance",
         "relaxation_steps",
     }
-    _reject_unknown(value, allowed, "placement")
-    if set(value) != allowed:
+    if not required.issubset(value):
         raise ConfigError(
             "placement must define max_attempts_per_particle, max_restarts, "
             "clearance, tolerance and relaxation_steps"
         )
+    backend = value.get("backend", "legacy_growth")
+    if backend not in ("legacy_growth", "blue_noise_fire", "pybullet_sqp_exact"):
+        raise ConfigError(
+            "placement.backend must be 'legacy_growth', 'blue_noise_fire' "
+            "or 'pybullet_sqp_exact'"
+        )
+    if "rotation" in value and "rotations" in value:
+        raise ConfigError("placement must define only one of rotation or rotations")
+    if "exact" in value and "exact_finish" in value:
+        raise ConfigError("placement must define only one of exact or exact_finish")
     integer_values: dict[str, int] = {}
     for field, minimum in (
         ("max_attempts_per_particle", 1),
@@ -1064,15 +1117,77 @@ def _validated_placement(value: Mapping[str, Any]) -> Mapping[str, float | int]:
     if clearance < 0.0:
         raise ConfigError("placement.clearance must be non-negative")
     tolerance = _positive_float(value["tolerance"], "placement.tolerance")
-    return MappingProxyType(
-        {
-            "max_attempts_per_particle": integer_values["max_attempts_per_particle"],
-            "max_restarts": integer_values["max_restarts"],
-            "clearance": clearance,
-            "tolerance": tolerance,
-            "relaxation_steps": integer_values["relaxation_steps"],
-        }
+    result: dict[str, Any] = {
+        "backend": backend,
+        "max_attempts_per_particle": integer_values["max_attempts_per_particle"],
+        "max_restarts": integer_values["max_restarts"],
+        "clearance": clearance,
+        "tolerance": tolerance,
+        "relaxation_steps": integer_values["relaxation_steps"],
+    }
+    advanced_keys = (
+        "blue_noise",
+        "fire",
+        "rotations",
+        "rotation",
+        "exact_finish",
+        "exact",
     )
+    advanced = {key: value[key] for key in advanced_keys if key in value}
+    exact_pipeline = value.get("pybullet_sqp_exact")
+    if backend == "legacy_growth" and exact_pipeline is not None:
+        raise ConfigError(
+            "placement.pybullet_sqp_exact requires "
+            "placement.backend='pybullet_sqp_exact'"
+        )
+    if backend == "legacy_growth" and advanced:
+        raise ConfigError(
+            "blue-noise/FIRE settings require placement.backend='blue_noise_fire'"
+        )
+    if backend == "blue_noise_fire":
+        if exact_pipeline is not None:
+            raise ConfigError(
+                "placement.pybullet_sqp_exact requires "
+                "placement.backend='pybullet_sqp_exact'"
+            )
+        try:
+            from .packing.base import BlueNoiseFireSettings
+
+            resolved = asdict(BlueNoiseFireSettings.from_mapping(advanced))
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"invalid blue_noise_fire settings: {exc}") from exc
+        result.update(
+            {
+                key: MappingProxyType(dict(settings))
+                for key, settings in resolved.items()
+            }
+        )
+    if backend == "pybullet_sqp_exact":
+        if advanced:
+            raise ConfigError(
+                "placement.backend='pybullet_sqp_exact' cannot be mixed with "
+                "blue_noise_fire options; put backend settings exclusively in "
+                "placement.pybullet_sqp_exact"
+            )
+        if exact_pipeline is None:
+            raise ConfigError(
+                "placement.backend='pybullet_sqp_exact' requires "
+                "placement.pybullet_sqp_exact"
+            )
+        try:
+            from .packing.pybullet_sqp_exact import PyBulletSqpExactSettings
+
+            resolved_exact = asdict(
+                PyBulletSqpExactSettings.from_mapping(
+                    _mapping(exact_pipeline, "placement.pybullet_sqp_exact")
+                )
+            )
+        except ConfigError:
+            raise
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"invalid pybullet_sqp_exact settings: {exc}") from exc
+        result["pybullet_sqp_exact"] = _freeze_json(resolved_exact)
+    return MappingProxyType(result)
 
 
 def _validate_boundary_regions(

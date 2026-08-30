@@ -100,6 +100,37 @@ def test_resolved_configuration_json_round_trip_and_decision_audit(tmp_path):
     assert loaded.placement["max_attempts_per_particle"] == 2000
 
 
+def test_blue_noise_fire_configuration_is_resolved_immutable_and_roundtrippable():
+    raw = CampaignConfig.default().to_dict()
+    raw["placement"].update(
+        {
+            "backend": "blue_noise_fire",
+            "fire": {"max_steps": 123, "dt_initial": 0.01, "dt_max": 0.1},
+            "rotation": {"candidate_count": 7},
+        }
+    )
+    config = CampaignConfig.from_mapping(raw)
+    assert config.placement["backend"] == "blue_noise_fire"
+    assert config.placement["fire"]["max_steps"] == 123
+    assert config.placement["rotations"]["candidate_count"] == 7
+    assert config.placement["blue_noise"]["initial_radius_scale"] == pytest.approx(0.55)
+    with pytest.raises(TypeError):
+        config.placement["fire"]["max_steps"] = 1
+    assert CampaignConfig.from_mapping(config.to_dict()).to_dict() == config.to_dict()
+
+
+def test_configuration_rejects_invalid_backend_and_misplaced_fire_settings():
+    raw = CampaignConfig.default().to_dict()
+    raw["placement"]["backend"] = "unknown"
+    with pytest.raises(ConfigError, match="placement.backend"):
+        CampaignConfig.from_mapping(raw)
+
+    raw = CampaignConfig.default().to_dict()
+    raw["placement"]["fire"] = {"max_steps": 10}
+    with pytest.raises(ConfigError, match="require placement.backend"):
+        CampaignConfig.from_mapping(raw)
+
+
 def test_loader_rejects_implicit_policy_and_unknown_fields():
     raw = CampaignConfig.default().to_dict()
     del raw["sampling_policy"]

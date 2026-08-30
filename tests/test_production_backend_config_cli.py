@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import csv
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import external_postprocess.cli as cli_module
+import external_postprocess.packing as packing_module
+from external_postprocess.campaign import expand_campaign
+from external_postprocess.config import CampaignConfig, ConfigError, load_config
+from external_postprocess.validation import ValidationError
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _production_mapping(*, dimension: int = 3) -> dict[str, object]:
+    config = CampaignConfig.default(
+        dimension=dimension,
+        Lz=100.0 if dimension == 3 else None,
+    ).to_dict()
+    config["placement"].update(
+        {
+            "backend": "pybullet_sqp_exact",
+            "pybullet_sqp_exact": {
+                "blue_noise": {},
+                "pybullet": {},
+                "sqp": {},
+                "workers": {
+                    "pybullet_python": "/opt/packing/pybullet/bin/python",
+                    "sqp_python": "/opt/packing/sqp/bin/python",
+                },
+            },
+        }
+    )
+    return config
+
+
+def _valid_terminal_report() -> dict[str, object]:
+    return {
+        "success": True,
+        "final_uniform_scale": 0.999,
+        "full_scale_solver_succeeded": False,
+        "contact_count": 0,
+        "wall_contact_count": 0,
+        "sum_delta_squared": 0.0,
+        "maximum_penetration": 0.0,
+        "independent_validation": {"valid": True},
+        "identity_and_shape": {"valid": True, "uniform_scale": 0.999},
+        "uniform_scale_relaxation": {
+            "success": True,
+            "uniform_scale": 0.999,
+            "final_metrics": {
+                "contact_count": 0,
+                "wall_contact_count": 0,
+                "sum_delta_squared": 0.0,
+                "maximum_penetration": 0.0,
+            },
+            "independent_validation": {"valid": True},
+            "uniform_scale_audit": {"valid": True},
+        },
+    }
+
+
+def test_production_settings_are_resolved_deeply_immutable_and_json_roundtrippable():
+    config = CampaignConfig.from_mapping(_production_mapping())
+    settings = config.placement["pybullet_sqp_exact"]
+
+    assert set(settings) == {"blue_noise", "pybullet", "sqp", "workers"}
+    assert settings["sqp"]["handoff_contact_count"] == 16
+    assert settings["workers"] == {
+        "pybullet_python": "/opt/packing/pybullet/bin/python",
+        "sqp_python": "/opt/packing/sqp/bin/python",
+    }
+    with pytest.raises(TypeError):
+        settings["sqp"]["max_iterations"] = 1
+    with pytest.raises(TypeError):
+        settings["workers"]["sqp_python"] = "changed"
+
+    resolved = config.to_dict()
+    json.dumps(resolved)
+    assert CampaignConfig.from_mapping(resolved).to_dict() == resolved
+
+
+def test_production_example_is_a_backend_only_derivative_of_the_canonical_3d_config():
+    canonical_path = ROOT / "examples" / "external_campaign_3d_w100.json"
+    production_path = (
+        ROOT / "examples" / "external_campaign_3d_w100_pybullet_sqp_exact.json"
+    )
+    canonical = json.loads(canonical_path.read_text(encoding="utf-8"))
+    production = json.loads(production_path.read_text(encoding="utf-8"))
+    production_placement = dict(production["placement"])
+    production_placement.pop("backend")
+    exact = production_placement.pop("pybullet_sqp_exact")
+
+    assert production_placement == canonical["placement"]
+    production["placement"] = production_placement
+    assert production == canonical
+    assert exact["workers"] == {
+        "pybullet_python": "/home/useche/.venvs/delaunay-pybullet/bin/python",
+        "sqp_python": "/home/useche/.venvs/delaunay-sqp/bin/python",
+    }
+    assert load_config(production_path).placement["backend"] == "pybullet_sqp_exact"
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    (
+        (
+            lambda raw: raw["placement"]["pybullet_sqp_exact"].update({"typo": 1}),
+            "unknown PyBulletSqpExactSettings",
+        ),
+        (
+            lambda raw: raw["placement"]["pybullet_sqp_exact"]["workers"].pop(
+                "sqp_python"
+            ),
+            "sqp_python",
+        ),
+        (
+            lambda raw: raw["placement"].update({"fire": {"max_steps": 10}}),
+            "cannot be mixed",
+        ),
+    ),
+)
+def test_production_settings_reject_unknown_missing_and_mixed_fields(mutation, message):
+    raw = _production_mapping()
+    mutation(raw)
+    with pytest.raises(ConfigError, match=message):
+        CampaignConfig.from_mapping(raw)
+
+
+def test_production_backend_is_3d_only_and_requires_its_dedicated_section():
+    with pytest.raises(ConfigError, match="only for dimension=3"):
+        CampaignConfig.from_mapping(_production_mapping(dimension=2))
+
+    raw = _production_mapping()
+    del raw["placement"]["pybullet_sqp_exact"]
+    with pytest.raises(ConfigError, match="requires placement.pybullet_sqp_exact"):
+        CampaignConfig.from_mapping(raw)
+
+
+def test_place_propagates_only_the_dedicated_production_section(monkeypatch):
+    config = CampaignConfig.from_mapping(_production_mapping())
+    case = expand_campaign(config)[0]
+    sentinel = object()
+    captured: dict[str, object] = {}
+
+    def fake_solve(*args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return sentinel
+
+    monkeypatch.setattr(packing_module, "solve_packing", fake_solve)
+    assert cli_module._place(config, case, ()) is sentinel
+
+    kwargs = captured["kwargs"]
+    assert kwargs["backend"] == "pybullet_sqp_exact"
+    assert kwargs["backend_settings"] == dict(
+        config.placement["pybullet_sqp_exact"]
+    )
+    assert set(kwargs["backend_settings"]) == {
+        "blue_noise",
+        "pybullet",
+        "sqp",
+        "workers",
+    }
+
+
+def test_production_terminal_report_accepts_only_exact_zero_evidence():
+    cli_module._validate_pybullet_sqp_exact_report(_valid_terminal_report())
+    full_scale = _valid_terminal_report()
+    full_scale["final_uniform_scale"] = 1.0
+    full_scale["full_scale_solver_succeeded"] = True
+    full_scale["identity_and_shape"] = {"valid": True, "uniform_scale": 1.0}
+    full_scale["uniform_scale_relaxation"] = None
+    cli_module._validate_pybullet_sqp_exact_report(full_scale)
+
+    for key, value in (
+        ("success", False),
+        ("final_uniform_scale", 0.998),
+        ("contact_count", 1),
+        ("wall_contact_count", 1),
+        ("sum_delta_squared", 1.0e-30),
+        ("maximum_penetration", 1.0e-30),
+        ("independent_validation", {"valid": False}),
+        ("identity_and_shape", {"valid": False}),
+        ("full_scale_solver_succeeded", True),
+        ("uniform_scale_relaxation", None),
+    ):
+        report = _valid_terminal_report()
+        report[key] = value
+        with pytest.raises(ValidationError, match="rechazado antes de exportar"):
+            cli_module._validate_pybullet_sqp_exact_report(report)
+
+
+def test_invalid_production_report_stops_generate_case_before_export(monkeypatch, tmp_path):
+    config = CampaignConfig.from_mapping(_production_mapping())
+    case = expand_campaign(config)[0]
+    invalid = _valid_terminal_report()
+    invalid["contact_count"] = 1
+    placement = SimpleNamespace(report=invalid, particles=())
+    sample = SimpleNamespace(inclusions=(), report={})
+    exported = False
+
+    monkeypatch.setattr(cli_module, "_make_shapes", lambda *args: ())
+    monkeypatch.setattr(cli_module, "_place", lambda *args: placement)
+
+    def forbidden_export(*args, **kwargs):
+        nonlocal exported
+        exported = True
+        raise AssertionError("export must not run")
+
+    monkeypatch.setattr(cli_module, "_export_and_roundtrip", forbidden_export)
+    with pytest.raises(ValidationError, match="contact_count"):
+        cli_module.generate_case(config, case, sample, tmp_path, previews=False)
+    assert exported is False
+    persisted = json.loads(
+        (tmp_path / "audit" / "placement_report.json").read_text(encoding="utf-8")
+    )
+    assert persisted["contact_count"] == 1
+
+
+def test_atomic_summary_persists_production_scale_and_zero_metrics(tmp_path):
+    path = tmp_path / "campaign_summary.csv"
+    report = _valid_terminal_report()
+    row = {
+        "case_id": "CA4_A2_G1_R02",
+        "status": "ok",
+        "placement_backend": "pybullet_sqp_exact",
+        **{
+            key: report[key]
+            for key in (
+                "final_uniform_scale",
+                "contact_count",
+                "wall_contact_count",
+                "sum_delta_squared",
+                "maximum_penetration",
+            )
+        },
+    }
+    cli_module._write_summary(path, [row])
+
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        persisted = next(csv.DictReader(handle))
+    assert persisted["placement_backend"] == "pybullet_sqp_exact"
+    assert persisted["final_uniform_scale"] == "0.999"
+    assert persisted["contact_count"] == "0"
+    assert persisted["maximum_penetration"] == "0.0"
+    assert not tuple(tmp_path.glob(".campaign_summary.csv.*.tmp"))
