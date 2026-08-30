@@ -16,6 +16,7 @@ import time
 from typing import Any, Mapping, Sequence
 
 from .campaign import CaseSpec, campaign_manifest, derive_subseed, expand_campaign
+from .campaign_protection import assert_outside_official_campaign
 from .config import CampaignConfig, load_config
 from .cuboctahedral_packing import pack_cuboctahedral_particles
 from .neper_cell_shrink_cli import (
@@ -316,6 +317,7 @@ def run_campaign(
 ) -> dict[str, Any]:
     """Generate selected cases and return the final campaign report."""
 
+    root = assert_outside_official_campaign(outdir)
     if (source_tessellation is None) == (neper is None):
         raise NeperCellShrinkCampaignError(
             "provide exactly one of source_tessellation or neper"
@@ -343,7 +345,6 @@ def run_campaign(
     if not cases:
         raise NeperCellShrinkCampaignError("no campaign cases selected")
 
-    root = Path(outdir).expanduser().resolve()
     if root.exists() and not root.is_dir():
         raise NeperCellShrinkCampaignError(f"output is not a directory: {root}")
     if root.is_dir() and any(root.iterdir()) and not resume:

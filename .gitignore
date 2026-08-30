@@ -9,7 +9,10 @@ test_output/
 *_output/
 *.pyc
 *.pos
+*.zip
+*.md
 visualizations/
+external_campaign*/
 
 
 # macOS y editores

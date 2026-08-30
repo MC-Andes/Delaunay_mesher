@@ -10,6 +10,8 @@ import shutil
 import subprocess
 from typing import Mapping, Sequence
 
+from .campaign_protection import assert_outside_official_campaign
+
 
 class NeperContainerGenerationError(RuntimeError):
     pass
@@ -198,7 +200,7 @@ def generate_neper_container_tessellation(
 ) -> NeperGenerationResult:
     """Run Neper in an isolated directory and return its source TESS."""
 
-    directory = Path(workdir).expanduser().resolve()
+    directory = assert_outside_official_campaign(workdir)
     directory.mkdir(parents=True, exist_ok=True)
     if any(directory.iterdir()):
         raise NeperContainerGenerationError(

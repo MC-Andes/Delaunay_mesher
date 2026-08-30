@@ -12,6 +12,7 @@ import tempfile
 from typing import Any, Sequence
 
 from .campaign import CaseSpec, derive_subseed, expand_campaign
+from .campaign_protection import assert_outside_official_campaign
 from .cli import _export_and_roundtrip
 from .config import CampaignConfig, SamplingPolicy, load_config
 from .cuboctahedral_packing import pack_cuboctahedral_particles
@@ -97,6 +98,7 @@ def generate_neper_cell_shrink_case(
 ) -> dict[str, Any]:
     """Generate and validate one 3-D case from an existing Neper TESS."""
 
+    output = assert_outside_official_campaign(outdir)
     if config.dimension != 3:
         raise NeperCellShrinkCliError("neper-cell-shrink currently requires dimension=3")
     if config.sampling_policy is SamplingPolicy.STEREOLOGICAL_SECTION:
@@ -108,7 +110,6 @@ def generate_neper_cell_shrink_case(
     source = Path(tessellation).expanduser().resolve()
     if not source.is_file():
         raise NeperCellShrinkCliError(f"source .tess does not exist: {source}")
-    output = Path(outdir).expanduser().resolve()
     _prepare_output(output)
     audit = output / "audit"
     audit.mkdir(parents=True, exist_ok=True)
@@ -277,8 +278,8 @@ def generate_neper_cell_shrink_case_from_neper(
 ) -> dict[str, Any]:
     """Generate an isolated Neper TESS and immediately shrink one case."""
 
+    output = assert_outside_official_campaign(outdir)
     sample = sample_case(config, case)
-    output = Path(outdir).expanduser().resolve()
     with tempfile.TemporaryDirectory(prefix="neper-cell-shrink-") as temporary:
         generated = generate_neper_container_tessellation(
             sample.inclusions,
