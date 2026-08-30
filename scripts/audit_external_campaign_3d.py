@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Fail-closed, read-only final audit for the official 72-case campaign.
+"""Auditoría final de solo lectura y cierre seguro para la campaña oficial de 72 casos.
 
-The campaign tree is never written by this program.  The only output is an
-atomic JSON report outside that tree.  The audit deliberately combines the
-Gate-E authorization, the historical SHA-256 inventory, per-case completion
-records, terminal contact metrics, persisted validation reports, and a fresh
-parse of every exported mesh.
+Este programa nunca escribe en el árbol de campaña. Su única salida es un
+informe JSON atómico fuera de ese árbol. La auditoría combina deliberadamente
+la autorización de puerta E, el inventario histórico SHA-256, los registros de
+finalización por caso, las métricas finales de contacto, los informes de
+validación persistidos y una lectura nueva de cada malla exportada.
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ HISTORICAL_EMPTY_EXTENSION_FIELDS = {
 
 
 class FinalCampaignAuditError(ValueError):
-    """Raised when final campaign evidence is missing, mixed, or inconsistent."""
+    """Indica que las evidencias finales faltan, están mezcladas o son incoherentes."""
 
 
 def _utc_now() -> str:
@@ -459,9 +459,9 @@ def _audit_manifest(
             )
     if manifest.get("selected_case_ids") != list(expected_ids):
         raise FinalCampaignAuditError("campaign manifest case whitelist/order differs")
-    # The manifest is JSON evidence, so tuple-valued configuration ranges are
-    # necessarily persisted as lists.  Compare the canonical JSON projection,
-    # not Python container implementation details.
+    # El manifiesto es evidencia JSON, por lo que los intervalos de configuración
+    # con tuplas se persisten necesariamente como listas. Se compara la proyección
+    # JSON canónica, no detalles de implementación de contenedores Python.
     expected_resolved_config = json.loads(
         json.dumps(config.to_dict(), ensure_ascii=True, sort_keys=True)
     )

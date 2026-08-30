@@ -603,8 +603,8 @@ def test_production_resume_requires_completion_digest_and_semantic_placement(
     placement["contact_count"] = 1
     row["contact_count"] = 1
     _write_json(audit / "placement_report.json", placement)
-    # Even an internally recomputed completion digest cannot bypass the
-    # production terminal-contract revalidation.
+    # Ni siquiera un resumen de finalización recalculado internamente puede
+    # eludir la revalidación del contrato final de producción.
     cli_module._write_completion_record(
         case_dir, row, "pybullet_sqp_exact", config, case
     )

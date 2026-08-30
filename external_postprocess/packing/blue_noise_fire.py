@@ -1,4 +1,4 @@
-"""End-to-end equivalent-sphere + FIRE + exact SAT packing backend."""
+"""Motor integral de empaquetamiento mediante esfera equivalente, FIRE y SAT exacto."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def initialize_polyhedra(
     *,
     tolerance: float,
 ) -> tuple[PlacedParticle, ...]:
-    """Apply deterministic orientations and wall-feasible center corrections."""
+    """Aplica orientaciones deterministas y corrige centros para respetar las paredes."""
 
     if len(particles) != len(centers):
         raise ValueError("one blue-noise center is required per particle")
@@ -88,7 +88,7 @@ def initialize_polyhedra(
 
 
 class BlueNoiseFireBackend:
-    """Global NumPy backend with no particle deletion or permanent scaling."""
+    """Motor global NumPy sin eliminar partículas ni aplicar escalado permanente."""
 
     name = "blue_noise_fire"
 

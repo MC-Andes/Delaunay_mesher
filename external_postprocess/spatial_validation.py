@@ -1,4 +1,4 @@
-"""Independent spatial-homogeneity checks for generated 3-D particles."""
+"""Comprobaciones independientes de homogeneidad espacial para partículas 3D."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import numpy as np
 
 
 class SpatialDistributionError(ValueError):
-    """Particle centers or measures cannot be analyzed."""
+    """Indica que no se pueden analizar los centros o medidas de las partículas."""
 
 
 def _value(item: object, name: str) -> Any:
@@ -47,7 +47,7 @@ def _correlation(first: np.ndarray, second: np.ndarray) -> float:
 def analyze_spatial_distribution(
     particles: Sequence[object], box: object
 ) -> dict[str, Any]:
-    """Measure homogeneity and size-position dependence without trusting packing metadata."""
+    """Mide homogeneidad y dependencia tamaño-posición sin confiar en metadatos."""
 
     if len(particles) < 16:
         raise SpatialDistributionError("at least 16 particles are required")
@@ -153,7 +153,7 @@ def validate_spatial_distribution(
     maximum_center_mean_deviation: float = 0.06,
     minimum_grid_occupied_fraction: float = 0.75,
 ) -> dict[str, Any]:
-    """Apply explicit anti-segregation and spatial-homogeneity gates."""
+    """Aplica puertas explícitas de homogeneidad espacial y contra la segregación."""
 
     if len(particles) < 16:
         return {

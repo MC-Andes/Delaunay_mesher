@@ -1,8 +1,8 @@
-"""Isolated reproducibility runner for packing-validation Gate C.
+"""Ejecutor aislado de reproducibilidad para la puerta C de validación.
 
-Gate C repeats exactly one of the six Gate-B cases in a fresh, explicit output
-directory and compares the accepted SQP artifact against an already validated
-baseline.  It has no campaign or resume path.
+La puerta C repite exactamente uno de los seis casos de la puerta B en un
+directorio de salida nuevo y explícito, y compara el artefacto SQP aceptado con
+una referencia ya validada. No permite ejecutar ni reanudar una campaña.
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def _update_shape(digest: Any, shape: Sequence[int]) -> None:
 
 
 def _pose_semantics(path: Path) -> dict[str, Any]:
-    """Hash pose values, not NPZ compression metadata or ZIP byte layout."""
+    """Resume los valores de pose, no los metadatos NPZ ni la estructura ZIP."""
 
     with np.load(path, allow_pickle=False) as payload:
         missing = {
@@ -289,7 +289,7 @@ def run_gate_c_case(
     pybullet_settings: PyBulletReferenceSettings | None = None,
     sqp_settings: SqpFinishSettings | None = None,
 ) -> dict[str, Any]:
-    """Repeat one accepted Gate-B case and compare its terminal artifacts exactly."""
+    """Repite un caso aceptado de puerta B y compara exactamente sus artefactos finales."""
 
     requested_case = str(case_id)
     if requested_case not in GATE_B_CASES:
@@ -350,7 +350,7 @@ def run_gate_c_case(
             pybullet_settings=bullet_options,
             sqp_settings=polish_options,
         )
-    except Exception as exc:  # fail closed around the external isolated workers
+    except Exception as exc:  # Cierre seguro ante fallos de procesos aislados externos.
         report["reason"] = "gate_b_repetition_raised"
         report["error"] = f"{type(exc).__name__}: {exc}"
         report["total_seconds"] = perf_counter() - started

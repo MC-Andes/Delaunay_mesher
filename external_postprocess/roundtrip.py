@@ -1,4 +1,4 @@
-"""Strict readers and topology-equivalence checks for exported text files."""
+"""Lectores estrictos y equivalencia topológica para archivos de texto exportados."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from .topology import (
 
 
 class RoundtripError(ValueError):
-    """Raised for malformed files or a non-equivalent reconstruction."""
+    """Indica archivos malformados o una reconstrucción no equivalente."""
 
 
 @dataclass(frozen=True)
@@ -146,9 +146,9 @@ def _infer_materials(
                 f"element material E={signature[0]}, nu={signature[1]} does not match configured materials"
             )
         if len(matches) > 1:
-            # The file format cannot encode phase if both materials are exactly
-            # equal.  Preserve its ordering convention: the first signature is
-            # matrix unless/until a distinct aggregate signature exists.
+    # El formato no puede codificar la fase si ambos materiales son idénticos.
+    # Conserva la convención: la primera firma es la matriz mientras no aparezca
+    # una firma de agregado diferente.
             phases.append("matrix")
         else:
             phases.append(matches[0])
@@ -206,7 +206,7 @@ def _box_and_tolerance(nodes: Sequence[Node], dimension: int) -> tuple[tuple[flo
 
 
 def read_2d(source: Path | str, materials: object | None = None) -> RoundtripResult:
-    """Read and validate a 2-D export directory."""
+    """Lee y valida un directorio de exportación 2D."""
 
     node_path, element_path = _paths(source, 2)
     nodes, conditions = _parse_nodes_2d(node_path)
@@ -269,9 +269,9 @@ def read_2d(source: Path | str, materials: object | None = None) -> RoundtripRes
         raise RoundtripError("element areas do not reconstruct the domain area")
     edge_registry = _EdgeRegistry()
     if len(elements[0].node_loops) > 1:
-        # The 2-D file has no edge table.  Recreate the writer's deterministic
-        # registry order: domain boundary first, then aggregate interfaces in
-        # aggregate-element order.  Matrix holes are the same edges reversed.
+    # El archivo 2D no contiene tabla de aristas. Reconstruye el orden determinista:
+    # primero el contorno del dominio y luego las interfaces según los elementos
+    # de agregado. Los huecos de la matriz son las mismas aristas invertidas.
         ordered_loops = [elements[0].node_loops[0]]
         ordered_loops.extend(
             loop for element in elements if element.phase == "aggregate" for loop in element.node_loops
@@ -373,7 +373,7 @@ def _element_volume(element: Element, faces: Sequence[Face], nodes: Sequence[Nod
 
 
 def read_3d(source: Path | str, materials: object | None = None) -> RoundtripResult:
-    """Read and validate a 3-D export directory."""
+    """Lee y valida un directorio de exportación 3D."""
 
     node_path, element_path, face_path, edge_path = _paths(source, 3)
     nodes, conditions = _parse_nodes_3d(node_path)
@@ -395,8 +395,8 @@ def read_3d(source: Path | str, materials: object | None = None) -> RoundtripRes
         references = tuple(_integer(value, element_path, row_number, "face reference") for value in row[3:])
         if any(reference == 0 or abs(reference) > len(faces) for reference in references):
             raise RoundtripError(f"{element_path.name}:{row_number}: unknown face reference")
-        # Each closed (possibly multi-shell) element has two oppositely directed
-        # face-edge incidences per boundary edge.
+        # Cada elemento cerrado, incluso con varias envolventes, tiene dos
+        # incidencias cara-arista de sentido opuesto por cada arista de contorno.
         edge_balance: dict[int, list[int]] = {}
         for face_reference in references:
             face = faces[abs(face_reference) - 1]
@@ -442,7 +442,7 @@ def validate_roundtrip(
     *,
     boundary_conditions: BoundaryConditionSet | None = None,
 ) -> RoundtripReport:
-    """Assert exact connectivity and tolerance-based coordinate equivalence."""
+    """Comprueba conectividad exacta y equivalencia de coordenadas con tolerancia."""
 
     loaded = reconstructed.topology if isinstance(reconstructed, RoundtripResult) else reconstructed
     tol = max(original.tolerance, loaded.tolerance) if tolerance is None else float(tolerance)

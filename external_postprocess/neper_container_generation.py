@@ -1,4 +1,4 @@
-"""Generate rectangular 3-D Neper container tessellations for cell shrinking."""
+"""Genera teselaciones 3D rectangulares de Neper para encoger sus celdas."""
 
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def build_balanced_container_plan(
     *,
     maximum_nominal_scale: float = 0.90,
 ) -> BalancedContainerPlan:
-    """Water-fill container targets while reserving room for every particle."""
+    """Distribuye objetivos por llenado de agua reservando espacio para cada partícula."""
 
     if not inclusions:
         raise NeperContainerGenerationError("at least one inclusion is required")
@@ -198,7 +198,7 @@ def generate_neper_container_tessellation(
     objective_tolerance: float = 1.0e-3,
     timeout_seconds: float | None = None,
 ) -> NeperGenerationResult:
-    """Run Neper in an isolated directory and return its source TESS."""
+    """Ejecuta Neper en un directorio aislado y devuelve la TESS de origen."""
 
     directory = assert_outside_official_campaign(workdir)
     directory.mkdir(parents=True, exist_ok=True)

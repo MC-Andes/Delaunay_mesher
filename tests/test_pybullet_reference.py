@@ -106,8 +106,8 @@ def test_reference_settings_reject_invalid_budgets(values: dict[str, object]) ->
 def _placed_tetrahedron() -> PlacedParticle:
     source = _tetrahedron()
     center = np.asarray([5.0, 5.0, 5.0])
-    # Deliberately offset the vertex centroid from the declared rigid-body
-    # origin.  The generic API must preserve this existing local frame.
+    # El centroide de vértices se desplaza deliberadamente del origen declarado
+    # del cuerpo rígido. La API genérica debe conservar este marco local existente.
     vertices = source.vertices + center + np.asarray([0.25, 0.0, 0.0])
     return PlacedParticle(
         particle_id=source.particle_id,

@@ -1,0 +1,257 @@
+# Generador de mallas partícula-matriz con Neper, Gmsh y SAT
+
+Este repositorio genera geometrías y mallas reproducibles de agregados convexos
+dentro de una matriz continua. Incluye flujos 2D y 3D, campañas paramétricas de
+72 casos, control granulométrico, partículas regulares no alargadas, validación
+geométrica independiente y exportación a archivos TXT orientados a simulación.
+
+El proyecto ofrece dos familias de trabajo:
+
+- `neper_delaunay.py`: teselaciones históricas y modelos partícula-matriz con
+  contenedores de Laguerre, geometría Gmsh y mallado opcional.
+- `external_postprocess`: generación externa de inclusiones, empaquetamiento,
+  construcción explícita de la matriz, exportación TXT y campañas auditables.
+
+Los resultados no se versionan. Los directorios `output/`, `neper_output/` y
+`visualizations/` están ignorados para que Git contenga únicamente código,
+pruebas, configuraciones y ejemplos reproducibles.
+
+## Capacidades principales
+
+- Modelos 2D y 3D con semillas deterministas.
+- Granulometrías G1–G4 y fracciones de agregado CA1–CA4 configurables.
+- Campaña canónica de 72 casos: 6 escenarios × 4 granulometrías × 3 réplicas.
+- Profundidad 3D configurable; el ejemplo `3d_w100` usa un dominio de
+  `100 × 200 × 100 mm`.
+- Partículas regulares con `L/D` entre `1.0` y `1.35`; la configuración canónica
+  desactiva las partículas alargadas.
+- Intervalo solicitado de 5–10 lados en 2D o caras en 3D para las formas
+  generadas directamente. El flujo que encoge celdas `.tess` conserva, por
+  diseño, la topología y el número de caras de cada celda de Neper.
+- Distribución espacial aleatoria validada frente a segregación por tamaño.
+- Detección de contactos mediante el teorema del eje separador (SAT), control de
+  contención y validación independiente de todos los pares.
+- Matriz continua descrita explícitamente en `input_elements.txt`.
+- Vistas PNG exteriores, con corte y con secciones ortogonales.
+
+## Requisitos
+
+- macOS o Linux.
+- Python 3.9 o posterior.
+- Compilador C/C++, CMake, Ninja y utilidades de construcción.
+- Neper 5.0.0 para los flujos basados en teselaciones.
+- Gmsh para el mallado del modelo partícula-matriz.
+
+Las dependencias Python fijadas en `requirements.txt` son NumPy, Gmsh, meshio,
+pytest, CMake y Ninja. El instalador del repositorio también compila GSL y Neper
+en un entorno local:
+
+```bash
+git clone https://github.com/MC-Andes/Delaunay_mesher.git
+cd Delaunay_mesher
+bash scripts/setup_environment.sh
+source .venv/bin/activate
+```
+
+Para comprobar la instalación:
+
+```bash
+python --version
+neper --version
+gmsh --version
+python -m pytest -q
+```
+
+## Inicio rápido: campaña externa 2D
+
+El archivo `examples/external_campaign.json` define el dominio, materiales,
+granulometrías, escenarios, formas, condiciones de frontera y colocación:
+
+```bash
+python -m external_postprocess.cli generate-campaign \
+  --config examples/external_campaign.json \
+  --outdir output/external_campaign_2d
+```
+
+Durante una prueba puede limitarse la ejecución:
+
+```bash
+python -m external_postprocess.cli generate-campaign \
+  --config examples/external_campaign.json \
+  --outdir output/prueba_2d \
+  --case CA1_A2_G1_R01
+```
+
+Las opciones `--limit`, `--overwrite`, `--resume`, `--continue-on-error` y
+`--no-previews` permiten controlar la campaña. Use `--help` para consultar el
+contrato vigente.
+
+## Campaña 3D con celdas de Neper encogidas
+
+Este flujo usa cada celda convexa de una teselación como contenedor disjunto,
+redondea su geometría mediante una transformación afín, la encoge al volumen
+objetivo y elimina del archivo final las fronteras artificiales entre
+contenedores. El volumen restante se exporta como una única matriz.
+
+Para generar la teselación de cada caso con Neper y ejecutar la campaña:
+
+```bash
+python -m external_postprocess.neper_cell_shrink_campaign \
+  --config examples/external_campaign_3d_w100.json \
+  --outdir output/external_campaign_3d_w100 \
+  --neper .venv/bin/neper \
+  --workers 4
+```
+
+Para reutilizar una teselación `.tess` compatible:
+
+```bash
+python -m external_postprocess.neper_cell_shrink_campaign \
+  --config examples/external_campaign_3d_w100.json \
+  --outdir output/external_campaign_3d_w100 \
+  --tess ruta/a/plantilla.tess \
+  --workers 4
+```
+
+La opción `--resume` conserva casos ya validados. `--case` selecciona un caso y
+`--limit` limita la cantidad. No use `--skip-preflight` en una campaña que vaya
+a aceptarse como resultado final.
+
+La aleatoriedad espacial no depende de ordenar celdas por tamaño. El flujo
+asigna identificadores de partícula a las semillas en un orden pseudoaleatorio
+determinista y audita correlaciones por eje, distancia radial, asociación entre
+cuartiles de tamaño y octantes, ocupación y variación volumétrica de la malla.
+
+## Motor 3D PyBullet + SQP + SAT exacto
+
+`examples/external_campaign_3d_w100_pybullet_sqp_exact.json` configura el motor
+productivo alternativo. PyBullet efectúa una relajación rígida, SQP pule la red
+de contactos y SAT exacto decide la aceptación. Las dependencias opcionales se
+ejecutan en intérpretes aislados indicados en `placement.pybullet_sqp_exact.workers`.
+
+Este motor trabaja con cierre seguro: una campaña completa o reanudada exige
+una autorización válida de puerta E y métricas finales de contacto exactamente
+nulas. Una vez disponibles los dos entornos y la autorización:
+
+```bash
+python -m external_postprocess.cli generate-campaign \
+  --config examples/external_campaign_3d_w100_pybullet_sqp_exact.json \
+  --outdir output/external_campaign_3d_w100 \
+  --authorization output/packing_research/gate_e/gate_e_authorization.json \
+  --resume \
+  --continue-on-error
+```
+
+El script `scripts/run_external_campaign_3d_server.sh` añade ejecución en
+segundo plano, archivo PID, registro y comprobación previa de la autorización:
+
+```bash
+bash scripts/run_external_campaign_3d_server.sh start
+bash scripts/run_external_campaign_3d_server.sh status
+```
+
+## Modelo partícula-matriz y mallado con Gmsh
+
+El flujo general acepta un CSV con columnas exactas `diameter_in` y
+`particle_volume_percent`. Este ejemplo crea 100 partículas 3D con fracción
+volumétrica 0.50 y malla la geometría con Gmsh:
+
+```bash
+python neper_delaunay.py \
+  --model particle-matrix \
+  --spatial-dimension 3 \
+  --particle-count 100 \
+  --particle-fraction 0.50 \
+  --gradation-file examples/gradation_case_001.csv \
+  --container-strategy continuation \
+  --mesher gmsh \
+  --outdir neper_output/particle_matrix_3d
+```
+
+En 2D cambie `--spatial-dimension 3` por `2`. El tamaño del dominio se deriva de
+la cantidad de partículas, la granulometría y la fracción solicitada. La opción
+`--mesher none` genera y valida la geometría sin mallarla.
+
+## Archivos TXT exportados
+
+Cada caso 2D contiene:
+
+- `Input_nodos.txt`: coordenadas y condiciones de frontera nodales.
+- `input_elements.txt`: conectividad y propiedades materiales de agregados y
+  de la matriz explícita.
+
+Cada caso 3D añade:
+
+- `Input_aristas.txt`: aristas orientadas mediante identificadores con signo.
+- `Input_caras.txt`: caras orientadas y sus referencias de arista.
+
+En 3D, `input_elements.txt` referencia caras con signo para definir volúmenes
+cerrados. En el perfil `single_matrix`, la matriz puede tener varias envolventes:
+el dominio exterior y una cavidad por inclusión. La matriz no se infiere como un
+vacío implícito; existe como elemento material, con su propio módulo de Young y
+coeficiente de Poisson. Los validadores rechazan una exportación sin matriz.
+
+Cada directorio de caso incluye además informes JSON y CSV en `audit/`, junto
+con vistas previas cuando no se usa `--no-previews`. En la raíz de campaña se
+escriben `campaign_manifest.json` y `campaign_summary.csv`.
+
+## Visualización de resultados 3D
+
+Para producir PNG exteriores, con corte y con secciones X/Y/Z a partir de una
+campaña ya generada:
+
+```bash
+python scripts/render_external_campaign_3d.py \
+  --campaign output/external_campaign_3d_w100 \
+  --outdir visualizations/external_campaign_3d_w100 \
+  --case CA2_A2_G1_R01
+```
+
+Repita el comando para cada caso que quiera inspeccionar. Consulte
+`python scripts/render_external_campaign_3d.py --help` para ajustar las
+dimensiones de imagen y la ruta de POV-Ray.
+
+## Validación y reproducibilidad
+
+Cada caso se acepta únicamente si cumple, según el flujo utilizado:
+
+- número de partículas, identidad, clase y medida objetivo;
+- relación de aspecto máxima y características geométricas mínimas;
+- contención completa dentro del dominio;
+- ausencia de solapes SAT por encima de la tolerancia;
+- topología cerrada, orientada y sin entidades degeneradas;
+- matriz explícita y materiales diferenciados;
+- lectura de retorno de los archivos TXT sin pérdida de información;
+- distribución espacial no segregada por tamaño;
+- suma de áreas o volúmenes compatible con el dominio.
+
+La misma semilla y configuración producen la misma selección granulométrica,
+formas, orden pseudoaleatorio y estructura de campaña. Los informes de auditoría
+registran semillas derivadas, opciones resueltas, métricas y fallos controlados.
+
+Ejecute la suite completa antes de integrar cambios:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -p no:cacheprovider
+```
+
+## Estructura del repositorio
+
+- `external_postprocess/`: campaña externa, empaquetamiento, topología,
+  exportadores, validadores y motores 3D.
+- `examples/`: configuraciones de campaña y granulometrías de ejemplo.
+- `scripts/`: instalación, operación en servidor, auditoría y renderizado.
+- `tests/`: pruebas unitarias, de integración y de contratos de producción.
+- `neper_delaunay.py`: interfaz principal de teselación y modelo partícula-matriz.
+- `neper_topology.py`: lector y normalizador del formato `.tess`.
+- `particle_*.py`: planificación, geometría, solución de contenedores, ejecución
+  y validación del modelo partícula-matriz.
+- `patches/`: ajuste reproducible para compilar Neper sin OpenMP.
+
+## Desarrollo responsable
+
+No edite manualmente resultados para convertir un caso fallido en válido. Los
+cambios geométricos deben acompañarse de pruebas y conservar las validaciones
+independientes. Las salidas de campañas, entornos virtuales, dependencias
+compiladas, imágenes y documentos de investigación deben permanecer fuera de
+Git.

@@ -1,4 +1,4 @@
-"""NumPy implementation of translational and angular FIRE minimisation."""
+"""Implementación NumPy de la minimización FIRE traslacional y angular."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ class FireState:
 
     @property
     def linear_velocities(self) -> np.ndarray:
-        """Explicit alias retained alongside the legacy ``velocities`` name."""
+        """Alias explícito conservado junto al nombre histórico ``velocities``."""
 
         return self.velocities
 
@@ -78,7 +78,7 @@ class FireResult:
 def numerical_mobility(
     particles: Sequence[PlacedParticle], ratio_limit: float
 ) -> np.ndarray:
-    """Inverse-volume mobility normalized around the population median."""
+    """Movilidad inversa al volumen, normalizada respecto a la mediana poblacional."""
 
     if not particles:
         return np.empty(0)
@@ -92,7 +92,7 @@ def numerical_mobility(
 def numerical_characteristic_lengths(
     particles: Sequence[PlacedParticle],
 ) -> np.ndarray:
-    """Return the radius-of-gyration scale used by generalized FIRE mixing."""
+    """Obtiene la escala del radio de giro usada por la mezcla FIRE generalizada."""
 
     return np.asarray(
         [max(float(item.diameter) / np.sqrt(10.0), _EPS) for item in particles],
@@ -103,19 +103,19 @@ def numerical_characteristic_lengths(
 def numerical_angular_mobility(
     particles: Sequence[PlacedParticle], ratio_limit: float
 ) -> np.ndarray:
-    """Inverse numerical inertia normalized around the population median.
+    """Inercia numérica inversa, normalizada respecto a la mediana poblacional.
 
-    Uniform-density inertia scales as mass times length squared.  The scalar
-    surrogate is intentionally isotropic: it gives FIRE a stable preconditioner
-    without pretending that a single SAT witness reconstructs a full inertia
-    tensor.
+    La inercia de densidad uniforme escala como la masa por la longitud al
+    cuadrado. El sustituto escalar es isótropo deliberadamente: proporciona a
+    FIRE un precondicionador estable sin asumir que un solo testigo SAT permite
+    reconstruir un tensor de inercia completo.
     """
 
     if not particles:
         return np.empty(0)
     lengths = numerical_characteristic_lengths(particles)
-    # Derive both preconditioners from one clipped translational mobility so
-    # the numerical inertia relation mu_r = mu_t / l^2 remains exact.
+    # Ambos precondicionadores se derivan de una movilidad traslacional acotada
+    # para mantener exacta la relación de inercia numérica mu_r = mu_t / l^2.
     return numerical_mobility(particles, ratio_limit) / lengths**2
 
 
@@ -128,7 +128,7 @@ def update_fire_velocities(
     angular_mobility: np.ndarray | None = None,
     characteristic_lengths: np.ndarray | None = None,
 ) -> float:
-    """Advance and jointly mix linear/angular generalized velocities."""
+    """Avanza y mezcla conjuntamente las velocidades generalizadas lineales y angulares."""
 
     force_values = np.asarray(forces, dtype=float)
     linear_mobility = np.asarray(mobility, dtype=float)
@@ -256,7 +256,7 @@ def rotate_within_box(
     max_rotation: float,
     tolerance: float = 0.0,
 ) -> tuple[PlacedParticle, np.ndarray]:
-    """Apply a bounded rigid rotation, limiting it before a wall is crossed."""
+    """Aplica una rotación rígida acotada y la limita antes de cruzar una pared."""
 
     requested = np.asarray(rotation_vector, dtype=float)
     expected_shape = (3,) if particle.dimension == 3 else (1,)
@@ -303,7 +303,7 @@ def rotate_within_box(
 def _evaluation_torques(
     evaluation: ContactEvaluation, shape: tuple[int, int]
 ) -> np.ndarray:
-    """Read torque-enabled evaluations while old contact code is in flight."""
+    """Lee evaluaciones con torque durante la transición del código de contacto."""
 
     values = np.asarray(getattr(evaluation, "torques", np.zeros(shape)), dtype=float)
     if values.ndim == 1 and shape[1] == 1:
@@ -368,7 +368,7 @@ def run_fire(
     settings: FireSettings | None = None,
     rotation_settings: RotationSettings | None = None,
 ) -> FireResult:
-    """Minimize all soft SAT/wall contacts using simultaneous translations."""
+    """Minimiza los contactos SAT y de pared blandos mediante movimientos simultáneos."""
 
     options = settings or FireSettings()
     rotations = rotation_settings or RotationSettings()
@@ -496,8 +496,8 @@ def run_fire(
             population[index], applied = translate_within_box(
                 particle, displacement[index], lower, upper
             )
-            # Project momentum onto the displacement that was actually applied
-            # after both the step cap and the wall constraint.
+            # Se proyecta el momento sobre el desplazamiento realmente aplicado
+            # tras imponer el límite del paso y la restricción de pared.
             state.velocities[index] = applied / state.dt
 
         rotation_vectors = state.dt * state.angular_velocities

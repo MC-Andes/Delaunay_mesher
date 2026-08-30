@@ -1,4 +1,4 @@
-"""Containment, exact convex SAT, and deterministic aggregate placement."""
+"""Contención, SAT convexo exacto y colocación determinista de agregados."""
 
 from __future__ import annotations
 
@@ -16,12 +16,12 @@ _EPS = 64.0 * np.finfo(float).eps
 
 
 def _unique_unit_directions(vectors: Sequence[np.ndarray]) -> np.ndarray:
-    """Return one unit vector for each numerically distinct line direction.
+    """Devuelve un vector unitario por cada dirección de recta distinta.
 
-    Parallel and anti-parallel polyhedron edges generate the same family of
-    SAT edge-cross-edge axes.  Keeping one representative is therefore exact,
-    while avoiding the repeated projections produced by topologically
-    distinct parallel edges (especially in prismatic particles).
+    Las aristas paralelas y antiparalelas generan la misma familia de ejes SAT
+    obtenidos por productos cruzados. Conservar un representante es exacto y
+    evita proyecciones repetidas de aristas paralelas topológicamente distintas,
+    especialmente en partículas prismáticas.
     """
 
     values = np.asarray(vectors, dtype=float)
@@ -47,7 +47,7 @@ def _unique_unit_directions(vectors: Sequence[np.ndarray]) -> np.ndarray:
 
 
 class PlacementError(RuntimeError):
-    """A deterministic placement search exhausted its configured budget."""
+    """La búsqueda determinista de colocación agotó el presupuesto configurado."""
 
     def __init__(self, message: str, report: Mapping[str, Any]):
         super().__init__(message)
@@ -159,7 +159,7 @@ class PlacementResult:
 
 
 class _SpatialHash:
-    """Deterministic AABB grid used as a conservative SAT broad phase."""
+    """Cuadrícula AABB determinista usada como fase amplia SAT conservadora."""
 
     def __init__(self, dimension: int, cell_size: float, padding: float) -> None:
         self.dimension = dimension
@@ -238,7 +238,7 @@ def _box_bounds(box: Any, dimension: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def contains_shape(shape: Any, box: Any, tolerance: float = 1.0e-10) -> bool:
-    """Return whether every vertex lies in the axis-aligned domain."""
+    """Indica si todos los vértices están dentro del dominio alineado."""
 
     if tolerance < 0.0:
         raise ValueError("tolerance cannot be negative")
@@ -259,8 +259,8 @@ def _face_axes(vertices: np.ndarray, facets: Sequence[Sequence[int]]) -> list[np
             raise ValueError("3-D facets require at least three indices")
         points = vertices[np.asarray(face, dtype=int)]
         normal = np.zeros(3)
-        # Newell's formula also handles convex polygon faces with a collinear
-        # first triple more gracefully than choosing one fixed cross product.
+        # La fórmula de Newell tolera caras convexas con vértices colineales en la
+        # primera terna mejor que elegir un único producto cruzado fijo.
         for index, point in enumerate(points):
             following = points[(index + 1) % len(points)]
             normal += np.cross(point, following)
@@ -304,11 +304,11 @@ def sat_overlap(
     clearance: float = 0.0,
     touching_is_overlap: bool = False,
 ) -> bool:
-    """Exact separating-axis test for two convex polygons/polyhedra.
+    """Prueba exacta de ejes separadores para dos polígonos o poliedros convexos.
 
-    3-D axes comprise all face normals and all pairwise edge cross-products,
-    which is the complete SAT set for convex polyhedra.  By default touching is
-    permitted and is not reported as overlap.
+    En 3D se incluyen todas las normales de caras y los productos cruzados de
+    pares de aristas, que forman el conjunto SAT completo para poliedros convexos.
+    Por defecto se permite el contacto y no se informa como solape.
     """
 
     if tolerance < 0.0 or clearance < 0.0:
@@ -414,7 +414,7 @@ def _penetration_axis(
     tolerance: float,
     clearance: float,
 ) -> tuple[np.ndarray, float] | None:
-    """Return the minimum translation axis/depth, or ``None`` if separated."""
+    """Devuelve el eje y profundidad mínimos de traslación, o ``None`` si se separan."""
 
     radius_first = first._sat_radius
     radius_second = second._sat_radius
@@ -454,10 +454,9 @@ def _penetration_axis(
     positive_depths = face_positive
     depths = face_depths
     if first.dimension == 3:
-        # Most conservative AABB neighbours are separated by a face normal.
-        # Construct the much larger edge-cross set only after those cheaper
-        # axes fail to separate.  Concatenating in the original face→edge order
-        # preserves MTV tie-breaking for true contacts.
+    # La mayoría de vecinos AABB conservadores se separan con una normal de cara.
+    # Construye el conjunto mayor de productos cruzados solo si fallan esos ejes
+    # económicos. El orden cara→arista conserva los desempates del MTV.
         edge_candidates = np.cross(
             first._sat_edge_vectors[:, None, :],
             second._sat_edge_vectors[None, :, :],
@@ -476,10 +475,10 @@ def _penetration_axis(
     best_index = int(np.argmin(depths))
     best_axis = axes[best_index]
     best_depth = float(depths[best_index])
-    # The returned axis is oriented so callers can move the first particle by
-    # ``-axis`` and the second by ``+axis``.  Comparing the two interval escape
-    # distances is exact even when one projection fully contains the other;
-    # center-based orientation is not.
+    # El eje se orienta para mover la primera partícula por ``-axis`` y la segunda
+    # por ``+axis``. Comparar las distancias de escape es exacto incluso cuando
+    # una proyección contiene completamente a la otra.
+    # Una orientación basada en los centros no sería exacta.
     if positive_depths[best_index] < negative_depths[best_index]:
         best_axis = -best_axis
     return best_axis, best_depth
@@ -580,11 +579,11 @@ def _directional_capacity(
     lower: np.ndarray,
     upper: np.ndarray,
 ) -> float:
-    """Return the largest non-negative translation strictly along ``direction``.
+    """Devuelve la mayor traslación no negativa estrictamente en ``direction``.
 
-    Component-wise clipping changes the direction of an SAT correction when a
-    particle touches a wall.  Computing the scalar capacity first keeps the
-    applied displacement parallel to the separating axis.
+    Recortar por componentes altera la dirección de una corrección SAT cuando
+    una partícula toca una pared. Calcular primero la capacidad escalar mantiene
+    el desplazamiento paralelo al eje separador.
     """
 
     unit = np.asarray(direction, dtype=float)
@@ -613,7 +612,7 @@ def _project_pair_apart(
     lower: np.ndarray,
     upper: np.ndarray,
 ) -> tuple[PlacedParticle, PlacedParticle, float]:
-    """Move a contacting pair apart along one SAT axis with wall-aware shares."""
+    """Separa un par en contacto sobre un eje SAT considerando las paredes."""
 
     requested = max(0.0, float(distance))
     if requested == 0.0:
@@ -626,9 +625,8 @@ def _project_pair_apart(
     first_capacity = _directional_capacity(first, -unit, lower, upper)
     second_capacity = _directional_capacity(second, unit, lower, upper)
 
-    # Approximate inverse-mass mobility (mass is proportional to diameter^3)
-    # lets small grains absorb most of a correction without making the
-    # large-grain framework perfectly rigid.
+    # La movilidad aproximada por masa inversa (proporcional a diámetro^3) permite
+    # que los granos pequeños absorban la corrección sin rigidizar los grandes.
     first_mobility = 1.0 / max(float(first.diameter) ** 3, _EPS)
     second_mobility = 1.0 / max(float(second.diameter) ** 3, _EPS)
     first_target = requested * first_mobility / (first_mobility + second_mobility)
@@ -656,7 +654,7 @@ def _rotate_within(
     upper: np.ndarray,
     tolerance: float,
 ) -> PlacedParticle | None:
-    """Propose a bounded rigid rotation about the particle center."""
+    """Propone una rotación rígida acotada alrededor del centro de la partícula."""
 
     angle = float(rng.uniform(-maximum_angle, maximum_angle))
     if particle.dimension == 2:
@@ -728,7 +726,7 @@ def _local_penalty(
 def _aabb_candidate_pairs(
     particles: Sequence[PlacedParticle], tolerance: float, clearance: float
 ) -> list[tuple[int, int]]:
-    """Return possible collision pairs using a deterministic spatial grid."""
+    """Devuelve posibles colisiones mediante una cuadrícula espacial determinista."""
 
     if len(particles) < 2:
         return []
@@ -787,7 +785,7 @@ def _initial_population(
     rng: np.random.Generator,
     options: PlacementSettings,
 ) -> list[PlacedParticle] | None:
-    """Choose the least-penetrating random or dense lattice initialization."""
+    """Elige la inicialización aleatoria o reticular con menor penetración."""
 
     random_population: list[PlacedParticle] = []
     for particle in particles:
@@ -834,7 +832,7 @@ def _initial_population(
                 for row in range(rows)
                 for column in range(columns)
             ]
-        # Give the largest particles the cells with the most boundary room.
+    # Asigna a las partículas mayores las celdas con más espacio hasta el contorno.
         middle = 0.5 * (lower + upper)
         cell_centers.sort(key=lambda point: float(np.linalg.norm((point - middle) / lengths)))
         population: list[PlacedParticle] = []
@@ -870,7 +868,7 @@ def _resize_placed(
     lower: np.ndarray,
     upper: np.ndarray,
 ) -> PlacedParticle:
-    """Scale one placed particle about its placement center and keep it inside."""
+    """Escala una partícula respecto de su centro y la mantiene dentro del dominio."""
 
     vertices = particle.center + (particle.vertices - particle.center) * ratio
     sat_center = particle.center + (particle._sat_center - particle.center) * ratio
@@ -891,8 +889,8 @@ def _resize_placed(
         _sat_center=sat_center,
         _sat_radius=particle._sat_radius * ratio,
         _sat_face_axes=particle._sat_face_axes,
-        # Cached edge entries are unit line directions, not geometric edge
-        # lengths, so uniform particle inflation leaves them unchanged.
+    # Las aristas almacenadas son direcciones unitarias, no longitudes geométricas;
+    # por ello una expansión uniforme no las modifica.
         _sat_edge_vectors=particle._sat_edge_vectors,
     )
     minimum = np.min(resized.vertices, axis=0)
@@ -914,7 +912,7 @@ def _reinsert_colliding(
     rng: np.random.Generator,
     options: PlacementSettings,
 ) -> list[PlacedParticle] | None:
-    """Reinsert all members of a sparse unresolved contact network."""
+    """Reinserta todos los miembros de una red dispersa de contactos no resueltos."""
 
     if particles[0].dimension == 3:
         moving = {index for pair in colliding_pairs for index in pair}
@@ -1002,11 +1000,11 @@ def _inflation_population(
     rng: np.random.Generator,
     options: PlacementSettings,
 ) -> tuple[list[PlacedParticle] | None, dict[str, Any]]:
-    """Pack a dilute population and grow it through separated states.
+    """Empaqueta una población diluida y la hace crecer por estados separados.
 
-    The final state contains the original, unscaled particles.  Intermediate
-    scaling is only a continuation strategy that avoids initializing thousands
-    of full-size particles in one severely overlapping population.
+    El estado final contiene las partículas originales sin escalar. El escalado
+    intermedio es solo una continuación que evita iniciar miles de partículas a
+    tamaño completo dentro de una población con solape severo.
     """
 
     dimension = particles[0].dimension
@@ -1015,10 +1013,10 @@ def _inflation_population(
             sum(particle.target_measure for particle in particles)
             / np.prod(upper - lower)
         )
-        # Try the densest reliable random-sequential seed first.  A very dilute
-        # seed lets grains form a loose framework that later jams far below the
-        # requested density.  Deterministic fallbacks retain robustness for a
-        # gradation whose larger grains make the denser seed infeasible.
+        # Prueba primero la semilla secuencial aleatoria más densa y fiable. Una
+        # semilla muy diluida forma una estructura suelta que se atasca antes de
+        # la densidad solicitada. Las alternativas deterministas mantienen la
+        # robustez cuando los granos grandes impiden la semilla más densa.
         seed_scales = tuple(
             dict.fromkeys(
                 min(
@@ -1176,11 +1174,10 @@ def _inflation_population(
                     continue
                 axis, depth = penetration
                 if dimension == 3:
-                    # Share the projection by inverse-volume mobility.  The
-                    # smaller particle still moves farther, but the large-grain
-                    # framework is no longer completely rigid.  Scalar wall
-                    # capacities keep both displacements parallel to the SAT
-                    # axis instead of introducing a clipped tangential shift.
+                    # Reparte la proyección según movilidad inversa al volumen. La
+                    # partícula pequeña se mueve más sin rigidizar la estructura de
+                    # granos grandes. La capacidad escalar de pared mantiene ambos
+                    # desplazamientos paralelos al eje SAT y evita deriva tangencial.
                     moved_first, moved_second, _ = _project_pair_apart(
                         first,
                         second,
@@ -1206,10 +1203,9 @@ def _inflation_population(
                 and sweeps_used % 8 == 0
                 and len(colliding) <= rotation_limit
             ):
-                # Translation-only projections can lock faceted particles in
-                # locally interlocking orientations.  Limit exact local tests
-                # to particles in the deepest contacts and rotate only after
-                # several sweeps without an improvement.
+                # Las proyecciones solo traslacionales pueden trabar partículas
+                # facetadas. Limita las pruebas locales a los contactos más profundos
+                # y rota únicamente después de varias pasadas sin mejora.
                 rotation_candidates: list[int] = []
                 for first_index, second_index, _ in sorted(
                     collision_details, key=lambda item: item[2], reverse=True
@@ -1256,9 +1252,9 @@ def _inflation_population(
             maximum_growth_step = 0.02 if dimension == 3 else 0.06
             growth_step = min(maximum_growth_step, growth_step * 1.08)
         else:
-            # Preserve useful translations/orientations from the closest
-            # target-scale trial.  Contract it back to the last accepted scale
-            # and adopt it only after an exact no-overlap check.
+            # Conserva traslaciones y orientaciones útiles del ensayo más cercano
+            # al objetivo. Regrésalo a la última escala aceptada y adóptalo solo
+            # después de comprobar exactamente el no solape.
             if best_trial_state is not None:
                 contracted = [
                     _resize_placed(particle, scale / target_scale, lower, upper)
@@ -1318,12 +1314,12 @@ def _relax_population(
     rng: np.random.Generator,
     options: PlacementSettings,
 ) -> tuple[list[PlacedParticle] | None, dict[str, Any]]:
-    """Resolve a randomly initialized overlapping population by MTV sweeps.
+    """Resuelve mediante pasadas MTV una población aleatoria con solapes.
 
-    Each pair is translated along its exact minimum SAT penetration vector.
-    Boundary clipping is applied after every move, and small deterministic
-    perturbations break symmetric local locks.  No scaling or deletion of a
-    requested particle is ever performed.
+    Cada par se traslada según su vector mínimo exacto de penetración SAT. Tras
+    cada movimiento se recorta contra el contorno y pequeñas perturbaciones
+    deterministas rompen bloqueos simétricos. Nunca se escala ni elimina una
+    partícula solicitada.
     """
 
     inflated, inflation_diagnostics = _inflation_population(
@@ -1332,10 +1328,9 @@ def _relax_population(
     if inflated is not None:
         return inflated, inflation_diagnostics
     if len(particles) > 256:
-        # The all-at-once fallback below is useful for small regression and
-        # legacy populations, but its dense initial state is deliberately not
-        # used for campaign-scale systems.  Preserve the actionable inflation
-        # diagnostics so the caller can restart or resume deterministically.
+        # La alternativa simultánea es útil en regresiones pequeñas y poblaciones
+        # heredadas, pero su estado inicial denso no se usa a escala de campaña.
+        # Conserva los diagnósticos para reiniciar de forma determinista.
         return None, inflation_diagnostics
 
     population = _initial_population(particles, lower, upper, rng, options)
@@ -1364,8 +1359,8 @@ def _relax_population(
     no_improvement = 0
     specimen_scale = float(np.min(upper - lower))
     for step in range(1, options.relaxation_steps + 1):
-        # Alternating traversal avoids a permanent bias toward either end of
-        # the size-sorted population while remaining completely deterministic.
+        # Alternar el recorrido evita un sesgo permanente hacia algún extremo de
+        # la población ordenada por tamaño sin perder el determinismo.
         pair_order = _aabb_candidate_pairs(
             population, options.tolerance, options.clearance
         )
@@ -1401,8 +1396,8 @@ def _relax_population(
         else:
             no_improvement += 1
 
-        # Restore the best-known state after prolonged deterioration, then
-        # perturb only particles still participating in a collision.
+        # Restaura el mejor estado conocido tras un deterioro prolongado y
+        # perturba solo las partículas que aún participan en colisiones.
         if no_improvement >= 24:
             population = list(best)
             _, colliding_pairs = _count_penetrations(
@@ -1485,7 +1480,7 @@ def place_shapes(
     tolerance: float | None = None,
     relaxation_steps: int | None = None,
 ) -> PlacementResult:
-    """Place particles largest-first with deterministic, reported restarts."""
+    """Coloca primero las partículas mayores con reinicios deterministas informados."""
 
     options = _resolve_settings(
         settings,
@@ -1511,8 +1506,8 @@ def place_shapes(
     if any(particle.dimension != dimension for particle in items):
         raise ValueError("all particles must have the same dimension")
     lower, upper = _box_bounds(box, dimension)
-    # Python's stable sort makes equal-diameter ordering deterministic and keeps
-    # input order, which is useful for reproducible audit trails.
+    # El ordenamiento estable de Python conserva el orden de entrada entre
+    # diámetros iguales y facilita auditorías reproducibles.
     ordered = tuple(sorted(items, key=lambda particle: particle.diameter, reverse=True))
     spatial_cell_size = max(
         float(np.median([particle.diameter for particle in ordered])),
@@ -1641,7 +1636,7 @@ def place_shapes(
     )
 
 
-# Friendly aliases for callers that use the noun from the design document.
+# Alias sencillos para llamadores que usan el sustantivo del contrato de diseño.
 place_particles = place_shapes
 sat_intersects = sat_overlap
 

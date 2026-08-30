@@ -1,4 +1,4 @@
-"""Independent external particle/matrix post-processing toolkit."""
+"""Herramientas independientes para el posprocesamiento de partículas y matriz."""
 
 from .campaign import (
     CampaignCase,

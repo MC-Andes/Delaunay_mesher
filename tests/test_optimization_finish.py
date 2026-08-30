@@ -124,7 +124,7 @@ def test_pair_contact_qp_row_has_escape_signs_witness_moments_and_slack():
     assert problem.rigid_dof_count == 12
     assert problem.slack_count == problem.contact_rows == 1
     assert problem.variable_count == 13
-    assert problem.row_count == 14  # contact, non-negative slack, 12 trust rows
+    assert problem.row_count == 14  # Contacto, holgura no negativa y 12 filas de confianza.
     np.testing.assert_allclose(row[0:3], -normal)
     np.testing.assert_allclose(row[3:6], -np.cross(first_lever, normal))
     np.testing.assert_allclose(row[6:9], normal)
@@ -189,8 +189,8 @@ def test_pair_contact_qp_row_has_escape_signs_witness_moments_and_slack():
 def test_wall_contact_qp_row_uses_inward_axis_and_body_witness_moment(
     geometric_center, stored_center, expected_kind, expected_axis
 ):
-    # Deliberately offset the physical rotation center from the geometric
-    # centroid so a wrong rotational sign cannot pass through a zero moment.
+    # El centro físico de rotación se desplaza deliberadamente del centroide
+    # geométrico para que un signo de rotación erróneo no produzca momento cero.
     particle = replace(
         _box(1, geometric_center), center=np.asarray(stored_center, dtype=float)
     )
@@ -563,10 +563,10 @@ def test_finish_sqp_can_use_a_simulated_qp_backend(monkeypatch):
 
 
 def test_finish_sqp_adds_cutting_plane_after_rejected_new_contact(monkeypatch):
-    # Particles 0 and 1 initially overlap by 0.3, while 1 and 2 have a 0.01
-    # gap.  The first fake QP resolves 0/1 by pushing particle 1 into particle
-    # 2, producing a deeper replacement contact which the nonlinear filter
-    # rejects.  The next QP must therefore contain the learned 1/2 guard.
+    # Las partículas 0 y 1 se superponen inicialmente 0.3, mientras que 1 y 2
+    # tienen una separación de 0.01. El primer QP simulado resuelve 0/1 empujando
+    # la partícula 1 contra la 2 y crea un contacto sustituto más profundo que el
+    # filtro no lineal rechaza. El siguiente QP debe incluir la guarda aprendida 1/2.
     particles = (
         _box(1, (1.0, 2.0, 2.0)),
         _box(2, (1.5, 2.0, 2.0)),
@@ -580,11 +580,11 @@ def test_finish_sqp_adds_cutting_plane_after_rejected_new_contact(monkeypatch):
         if len(calls) == 1:
             assert problem.contact_rows == 1
             assert problem.guard_rows == 0
-            vector[6] = 0.35  # creates a 1/2 contact of depth 0.34
+            vector[6] = 0.35  # Crea un contacto 1/2 con profundidad 0.34.
         else:
             assert problem.contact_rows == 1
             assert problem.guard_rows == 1
-            vector[0] = -0.31  # resolves 0/1 without approaching particle 2
+            vector[0] = -0.31  # Resuelve 0/1 sin acercarse a la partícula 2.
         return QpSolution(
             vector=vector,
             status="solved",
@@ -606,8 +606,8 @@ def test_finish_sqp_adds_cutting_plane_after_rejected_new_contact(monkeypatch):
         settings=SqpFinishSettings(
             max_iterations=2,
             max_line_search_steps=1,
-            # Learning a cutting plane must reset the stall detector; with a
-            # limit of one, the old behavior stopped before the enriched QP.
+            # Aprender un plano de corte debe reiniciar el detector de estancamiento;
+            # con límite uno, el comportamiento anterior se detenía antes del QP enriquecido.
             max_stalled_iterations=1,
             max_translation_fraction=0.8,
         ),
@@ -615,7 +615,7 @@ def test_finish_sqp_adds_cutting_plane_after_rejected_new_contact(monkeypatch):
 
     assert len(calls) == 2
     assert [problem.guard_rows for problem in calls] == [0, 1]
-    assert calls[1].slack_count == 2  # one active contact plus one guard
+    assert calls[1].slack_count == 2  # Un contacto activo y una guarda.
     assert result.success
     assert result.validation.valid
     assert result.report["reason"] == "resolved"
@@ -634,8 +634,8 @@ def test_finish_sqp_adds_cutting_plane_after_rejected_new_contact(monkeypatch):
 
 
 def test_finish_sqp_shrinks_trust_after_accepted_tiny_line_step(monkeypatch):
-    # The nonlinear filter accepts only the seventh candidate (1/64).  Such a
-    # tiny accepted fraction must reduce the next convex trust radius.
+    # El filtro no lineal solo acepta el séptimo candidato (1/64). Una fracción
+    # aceptada tan pequeña debe reducir el siguiente radio de confianza convexo.
     particles = (
         _box(1, (1.0, 2.0, 2.0)),
         _box(2, (1.5, 2.0, 2.0)),

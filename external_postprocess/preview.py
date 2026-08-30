@@ -1,8 +1,8 @@
-"""Dependency-free ParaView and PNG previews for external campaign cases.
+"""Vistas previas PNG y ParaView sin dependencias para casos de campaña.
 
-The preview files are deliberately not part of the solver input contract.  A
-small XML PolyData writer is used instead of importing VTK, which keeps the
-external command usable in the repository's normal virtual environment.
+Los archivos de vista previa no forman parte del contrato de entrada del
+solucionador. Se usa un escritor XML PolyData pequeño en lugar de importar VTK,
+lo que mantiene utilizable el comando en el entorno virtual habitual.
 """
 
 from __future__ import annotations
@@ -91,7 +91,7 @@ def write_vtm(
     particles: Sequence[object],
     domain: Sequence[float],
 ) -> Path:
-    """Write a multiblock preview whose interfaces remain separate polygons."""
+    """Escribe una vista multibloque cuyas interfaces permanecen separadas."""
 
     directory = Path(outdir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -226,7 +226,7 @@ def write_png(
     *,
     maximum_side: int = 900,
 ) -> Path:
-    """Write a deterministic orthographic (2D) or isometric (3D) preview."""
+    """Escribe una vista determinista ortográfica en 2D o isométrica en 3D."""
 
     directory = Path(outdir)
     directory.mkdir(parents=True, exist_ok=True)

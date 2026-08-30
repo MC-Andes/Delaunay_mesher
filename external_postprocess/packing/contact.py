@@ -1,9 +1,10 @@
-"""Convex SAT contacts, wall penalties, forces, torques, and translations.
+"""Contactos SAT convexos, penalizaciones de pared, fuerzas, torques y traslaciones.
 
-The narrow phase deliberately delegates to the tested SAT implementation in
-``external_postprocess.placement``.  The only private functions used here are
-the minimum-penetration query and its deterministic AABB broad phase; keeping
-that dependency in one module makes a future public SAT API migration local.
+La fase estrecha delega deliberadamente en la implementación SAT probada de
+``external_postprocess.placement``. Las únicas funciones privadas utilizadas
+son la consulta de penetración mínima y su fase amplia AABB determinista;
+concentrar esa dependencia aquí facilita una futura migración a una API SAT
+pública.
 """
 
 from __future__ import annotations
@@ -41,9 +42,9 @@ class Contact:
             raise ValueError("contact axis must be finite and non-zero")
         if not np.isfinite(self.depth) or self.depth <= 0.0:
             raise ValueError("contact depth must be finite and positive")
-        # ``point`` was the original public contact-location attribute.  Keep
-        # accepting it as a construction argument while exposing the two
-        # body-specific witnesses needed for physically meaningful moments.
+        # ``point`` era el atributo público original para ubicar el contacto.
+        # Se mantiene como argumento de construcción y se exponen además los
+        # dos testigos de cada cuerpo necesarios para obtener momentos físicos.
         if self.point_first is None:
             if self.point is None:
                 raise ValueError("contact requires at least one witness point")
@@ -128,7 +129,7 @@ class ContactEvaluation:
 
 
 def translate_particle(particle: PlacedParticle, displacement: np.ndarray) -> PlacedParticle:
-    """Return a translated particle while preserving reusable SAT directions."""
+    """Traslada una partícula y conserva las direcciones SAT reutilizables."""
 
     delta = np.asarray(displacement, dtype=float)
     if delta.shape != (particle.dimension,) or not np.all(np.isfinite(delta)):
@@ -160,7 +161,7 @@ def translate_within_box(
     lower: np.ndarray,
     upper: np.ndarray,
 ) -> tuple[PlacedParticle, np.ndarray]:
-    """Translate along the requested direction up to the first blocking wall."""
+    """Traslada en la dirección solicitada hasta encontrar la primera pared."""
 
     requested = np.asarray(displacement, dtype=float)
     if requested.shape != (particle.dimension,) or not np.all(np.isfinite(requested)):
@@ -186,7 +187,7 @@ def translate_within_box(
 def clamp_particle_to_box(
     particle: PlacedParticle, lower: np.ndarray, upper: np.ndarray
 ) -> tuple[PlacedParticle, np.ndarray]:
-    """Apply the unique component-wise translation needed for containment."""
+    """Aplica la traslación única por componentes que garantiza la contención."""
 
     minimum = np.min(particle.vertices, axis=0)
     maximum = np.max(particle.vertices, axis=0)
@@ -202,13 +203,13 @@ def clamp_particle_to_box(
 def candidate_pairs(
     particles: Sequence[PlacedParticle], tolerance: float, clearance: float = 0.0
 ) -> tuple[tuple[int, int], ...]:
-    """Return deterministic conservative AABB pairs from the legacy broad phase."""
+    """Obtiene pares AABB conservadores y deterministas de la fase amplia histórica."""
 
     return tuple(_placement_candidate_pairs(particles, tolerance, clearance))
 
 
 def _deduplicate_points(points: Sequence[np.ndarray], tolerance: float) -> np.ndarray:
-    """Return lexicographically ordered, numerically distinct points."""
+    """Devuelve puntos distintos numéricamente y ordenados lexicográficamente."""
 
     if not points:
         return np.empty((0, 2), dtype=float)
@@ -228,7 +229,7 @@ def _cross_2d(first: np.ndarray, second: np.ndarray) -> float:
 
 
 def _convex_hull_2d(points: np.ndarray, tolerance: float) -> np.ndarray:
-    """Return a counter-clockwise hull, retaining only its extreme corners."""
+    """Devuelve una envolvente antihoraria formada solo por vértices extremos."""
 
     values = _deduplicate_points(tuple(points), tolerance)
     if len(values) <= 2:
@@ -303,7 +304,7 @@ def _segment_intersections(
     second_end: np.ndarray,
     tolerance: float,
 ) -> list[np.ndarray]:
-    """Return the point or endpoint(s) of a 2-D segment intersection."""
+    """Devuelve el punto o los extremos de la intersección de segmentos 2D."""
 
     first_direction = first_end - first_start
     second_direction = second_end - second_start
@@ -381,7 +382,7 @@ def _closest_point_on_segment(
 def _closest_points_between_hulls(
     first: np.ndarray, second: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return deterministic closest boundary points on two convex hulls."""
+    """Obtiene los puntos de frontera deterministas más cercanos entre dos envolventes."""
 
     candidates: list[tuple[np.ndarray, np.ndarray]] = []
     if len(second) == 1:
@@ -411,7 +412,7 @@ def _closest_points_between_hulls(
 def _common_points_in_hulls(
     first: np.ndarray, second: np.ndarray, tolerance: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Choose coincident manifold points, or closest valid feature points."""
+    """Elige puntos coincidentes del múltiple o rasgos válidos más cercanos."""
 
     candidates: list[np.ndarray] = []
     candidates.extend(point for point in first if _point_in_hull(point, second, tolerance))
@@ -432,9 +433,10 @@ def _common_points_in_hulls(
         centroid = _hull_centroid(intersection, tolerance)
         return centroid, np.array(centroid, copy=True)
 
-    # Exact SAT support features intersect tangentially.  Roundoff and nearly
-    # degenerate features can leave a microscopic gap; retain one witness on
-    # each actual feature rather than inventing a midpoint off both surfaces.
+    # Los rasgos de soporte SAT exactos se intersecan tangencialmente. El
+    # redondeo y los rasgos casi degenerados pueden dejar un espacio
+    # microscópico; se conserva un testigo en cada rasgo real en vez de crear
+    # un punto medio fuera de ambas superficies.
     closest_first, closest_second = _closest_points_between_hulls(first, second)
     if float(np.linalg.norm(closest_first - closest_second)) > tolerance:
         raise ValueError("SAT support features do not overlap in the tangent plane")
@@ -442,7 +444,7 @@ def _common_points_in_hulls(
 
 
 def _tangent_basis(axis: np.ndarray) -> np.ndarray:
-    """Return orthonormal columns spanning the plane normal to ``axis``."""
+    """Devuelve columnas ortonormales que abarcan el plano normal a ``axis``."""
 
     if len(axis) == 2:
         return np.asarray([[-axis[1]], [axis[0]]], dtype=float)
@@ -478,7 +480,7 @@ def _pair_witness_points(
     axis: np.ndarray,
     tolerance: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return support-feature witnesses sharing one tangential coordinate."""
+    """Obtiene testigos de los rasgos de soporte con una coordenada tangencial común."""
 
     feature_first, normal_first = _support_feature(
         first.vertices, axis, maximum=True, tolerance=tolerance
@@ -537,7 +539,7 @@ def _wall_surface_centroid(
     maximum: bool,
     tolerance: float,
 ) -> np.ndarray:
-    """Return the geometric centroid of the wall-facing support feature."""
+    """Calcula el centroide geométrico del rasgo de soporte orientado a la pared."""
 
     axis = np.zeros(particle.dimension, dtype=float)
     axis[coordinate] = 1.0
@@ -563,7 +565,7 @@ def _wall_surface_centroid(
 
 
 def _contact_moment(lever: np.ndarray, force: np.ndarray) -> np.ndarray:
-    """Return a 3-D moment, or a one-component out-of-plane moment in 2-D."""
+    """Calcula un momento 3D o el momento escalar perpendicular al plano en 2D."""
 
     if len(lever) == 3:
         return np.cross(lever, force)
@@ -666,10 +668,10 @@ def evaluate_contacts(
     clearance: float = 0.0,
     stiffness: float = 1.0,
 ) -> ContactEvaluation:
-    """Evaluate all SAT/wall penalties from one immutable population state.
+    """Evalúa todas las penalizaciones SAT y de pared en un estado inmutable.
 
-    ``torques`` has shape ``(N, 3)`` in 3-D.  In 2-D it has shape ``(N, 1)``;
-    the sole component is the signed out-of-plane scalar moment.
+    En 3D, ``torques`` tiene forma ``(N, 3)``. En 2D tiene forma ``(N, 1)`` y
+    su único componente es el momento escalar con signo perpendicular al plano.
     """
 
     if tolerance < 0.0 or clearance < 0.0 or stiffness <= 0.0:
@@ -761,11 +763,11 @@ def local_energy_for_candidate(
     aabb_minimums: np.ndarray | None = None,
     aabb_maximums: np.ndarray | None = None,
 ) -> tuple[float, int, float]:
-    """Return local energy/count/max-depth without mutating the population.
+    """Calcula energía, contactos y profundidad local sin modificar la población.
 
-    The optional bounds are a cache for repeated candidate evaluations against
-    the same population.  The AABB test is conservative; SAT remains the
-    authority for every pair that survives it.
+    Los límites opcionales sirven como caché para evaluar repetidamente
+    candidatos frente a la misma población. La prueba AABB es conservadora;
+    SAT sigue siendo la autoridad para cada par que la supera.
     """
 
     if (aabb_minimums is None) != (aabb_maximums is None):

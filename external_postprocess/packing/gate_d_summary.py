@@ -1,9 +1,10 @@
-"""Fail-closed evidence auditor for packing-validation Gate D.
+"""Auditor de evidencias con cierre seguro para la puerta D de validación.
 
-The auditor never executes a packing case.  It counts the six R01 cases only
-from the accepted Gate-C evidence chain and the twelve R02/R03 cases only from
-their persisted Gate-D reports.  A summary is successful only when the exact
-18-case whitelist is present and every source artifact passes its checks.
+El auditor nunca ejecuta un caso de empaquetamiento. Cuenta los seis casos R01
+solo desde la cadena de evidencias aceptada de la puerta C, y los doce casos
+R02/R03 solo desde sus informes persistidos de la puerta D. El resumen solo es
+válido si están los 18 casos exactos de la lista blanca y cada artefacto de
+origen supera sus comprobaciones.
 """
 
 from __future__ import annotations
@@ -79,7 +80,7 @@ def _empty_uniform_scale_summary() -> dict[str, Any]:
 def _summarize_uniform_scales(
     cases: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """Classify every audited case as exactly full scale or approved relaxed scale."""
+    """Clasifica cada caso auditado como escala completa o escala relajada aprobada."""
 
     expected = set(GATE_D_CASES)
     seen: set[str] = set()
@@ -273,8 +274,8 @@ def _validate_algorithm_comparison(
         )
         return dict(raw_comparison), None
 
-    # One Gate-C case predates the seventh inline comparison.  Its explicit
-    # supplementary audit is accepted only after rechecking both SQP reports.
+    # Un caso de puerta C es anterior a la séptima comparación integrada. Su
+    # auditoría complementaria solo se acepta tras revisar ambos informes SQP.
     audit_path = gate_c_report_path.parent / "algorithm_parameters_audit.json"
     audit, audit_hash = _read_json_and_hash(audit_path)
     _require_equal(audit.get("case_id"), case_id, "algorithm audit case_id mismatch")
@@ -626,7 +627,7 @@ def audit_gate_d_evidence(
     *,
     persist: bool = True,
 ) -> dict[str, Any]:
-    """Audit the exact 18-case Gate-D evidence set and write its summary."""
+    """Audita las evidencias de los 18 casos exactos de puerta D y escribe el resumen."""
 
     repository = Path(repository_root).resolve()
     gate_c_summary_file = Path(gate_c_summary_path).resolve()

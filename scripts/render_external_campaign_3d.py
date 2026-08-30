@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render exterior, cutaway and orthogonal PNG sections from 3-D TXT outputs."""
+"""Renderiza vistas exteriores, cortes y secciones ortogonales PNG desde salidas TXT 3D."""
 
 from __future__ import annotations
 

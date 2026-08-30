@@ -89,8 +89,8 @@ def test_generate_irregular_polyhedron_is_closed_outward_and_exact():
         481.125, rel=3.0e-14
     )
     assert particle.aspect_ratio == pytest.approx(3.4, rel=3.0e-13)
-    # Independent radii/directions make opposite-vertex symmetry vanishingly
-    # unlikely; this guards against regressing to a regular box/octahedron.
+    # Los radios y direcciones independientes hacen casi imposible la simetría
+    # de vértices opuestos; esto evita regresar a una caja u octaedro regular.
     centered = particle.vertices - np.mean(particle.vertices, axis=0)
     assert not all(
         np.min(np.linalg.norm(centered + vertex, axis=1)) < 1.0e-10
@@ -380,8 +380,8 @@ def test_placement_is_descending_contained_disjoint_and_deterministic():
         _sample("large", 30.0, 1.4),
         _sample("middle", 15.0, 3.2, True),
     ]
-    # Diameter is the placement ordering contract and need not be inferred by
-    # shape generation when a sampler supplies it explicitly.
+    # El diámetro es el contrato de orden de colocación y no debe inferirse en
+    # la generación de formas cuando el muestreador lo proporciona explícitamente.
     for sample, diameter in zip(samples, (3.0, 7.0, 5.0)):
         sample["diameter"] = diameter
     particles = generate_shapes(samples, 2, 7788)

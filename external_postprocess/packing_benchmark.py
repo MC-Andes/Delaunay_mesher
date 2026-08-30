@@ -1,9 +1,8 @@
-"""Isolated, audit-ready benchmark runner for packing backends.
+"""Ejecutor aislado y auditable de pruebas comparativas de empaquetamiento.
 
-This module deliberately reconstructs a campaign case without calling
-``generate_campaign_command``.  A benchmark therefore reads the canonical
-configuration and seeds, but only writes below its explicit research output
-directory.
+Este módulo reconstruye un caso sin llamar a ``generate_campaign_command``.
+La prueba lee la configuración y semillas canónicas, pero escribe únicamente
+bajo el directorio explícito de salida de investigación.
 """
 
 from __future__ import annotations
@@ -54,7 +53,7 @@ VALIDATION_EXPORT_FILENAMES = (
 
 
 class PackingBenchmarkError(RuntimeError):
-    """Controlled benchmark error that must be represented in the report."""
+    """Error controlado de la prueba que debe quedar representado en el informe."""
 
 
 def _sha256_file(path: Path) -> str:
@@ -69,7 +68,7 @@ def production_source_bundle(
     repository_root: str | Path,
     config_path: str | Path,
 ) -> dict[str, Any]:
-    """Hash the complete production Python/configuration source at run time."""
+    """Calcula en ejecución el hash completo del código y configuración productivos."""
 
     repository = Path(repository_root).resolve(strict=True)
     config = Path(config_path)
@@ -131,7 +130,7 @@ def validation_export_bundle(
     run_root: str | Path,
     validation: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Fingerprint the exact four validated 3-D exports without trusting paths."""
+    """Identifica las cuatro exportaciones 3D validadas sin confiar en sus rutas."""
 
     raw_run_root = Path(run_root)
     if raw_run_root.is_symlink() or not raw_run_root.is_dir():
@@ -201,7 +200,7 @@ def _approved_production_outdir(
     case_id: str,
     outdir: str | Path,
 ) -> Path:
-    """Resolve the exact fresh Gate-E canary location or fail before writing."""
+    """Resuelve la ubicación nueva del canario de Puerta E o falla antes de escribir."""
 
     from .gate_e_authorization import (
         PRODUCTION_CONFIG_RELATIVE,
@@ -271,16 +270,16 @@ def _approved_production_outdir(
 
 
 class PackingBenchmarkTimeout(TimeoutError):
-    """The configured wall-clock budget expired."""
+    """Indica que se agotó el tiempo de reloj configurado."""
 
 
 class PackingBenchmarkInterrupted(KeyboardInterrupt):
-    """The process received a termination request while benchmarking."""
+    """Indica que el proceso recibió una solicitud de terminación durante la prueba."""
 
 
 @dataclass(frozen=True)
 class ReconstructedCase:
-    """Exact deterministic inputs passed to a packing backend."""
+    """Entradas deterministas exactas entregadas al backend de empaquetamiento."""
 
     config: CampaignConfig
     case: CaseSpec
@@ -315,7 +314,7 @@ def _jsonable(value: Any) -> Any:
 
 
 def _atomic_write_json(path: Path, value: Mapping[str, Any]) -> None:
-    """Replace a JSON file atomically, so an interrupted update stays valid."""
+    """Reemplaza un JSON atómicamente para que una interrupción no lo invalide."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(
@@ -426,11 +425,10 @@ def _placement_settings(config: CampaignConfig) -> PlacementSettings:
 
 
 def reconstruct_case(config_path: str | Path, case_id: str) -> ReconstructedCase:
-    """Rebuild exactly the sample and shapes used by the campaign CLI.
+    """Reconstruye exactamente la muestra y formas usadas por la CLI.
 
-    The private campaign helper is intentionally imported here instead of
-    duplicating its shape-generation policy.  This keeps benchmark inputs in
-    lockstep with ``generate_case`` while avoiding every campaign writer.
+    Se importa aquí el auxiliar privado en vez de duplicar la política de formas.
+    Así las entradas siguen a ``generate_case`` sin invocar escritores de campaña.
     """
 
     config = load_config(config_path)
@@ -442,8 +440,8 @@ def reconstruct_case(config_path: str | Path, case_id: str) -> ReconstructedCase
         )
     case = matches[0]
     sample = sample_case(config, case)
-    # Late import prevents importing CLI exporters when callers only inspect
-    # this module, and guarantees the same shape policy as the real campaign.
+    # La importación diferida evita cargar exportadores al inspeccionar el módulo
+    # y garantiza la misma política de formas que la campaña real.
     from .cli import _generation_lengths, _make_shapes
 
     particles = tuple(_make_shapes(config, case, sample))
@@ -458,7 +456,7 @@ def reconstruct_case(config_path: str | Path, case_id: str) -> ReconstructedCase
 
 
 def _load_solver() -> Any:
-    """Resolve the stable dispatcher only when a benchmark is executed."""
+    """Resuelve el despachador estable solo al ejecutar una prueba."""
 
     try:
         from .packing import solve_packing
@@ -517,14 +515,14 @@ def _parameter_hash(value: Mapping[str, Any]) -> str:
 
 def _maximum_rss_mib() -> float:
     value = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-    # macOS reports bytes; Linux and the target server report KiB.
+    # macOS informa bytes; Linux y el servidor objetivo informan KiB.
     if sys.platform == "darwin":
         return value / (1024.0 * 1024.0)
     return value / 1024.0
 
 
 def _particle_hash(particles: Sequence[Any]) -> str:
-    """Hash final centers and orientations with a documented byte encoding."""
+    """Calcula el hash de centros y orientaciones con codificación documentada."""
 
     digest = hashlib.sha256()
     ordered = sorted(
@@ -574,11 +572,11 @@ def _validate_particle_preservation(
     *,
     expected_uniform_scale: float = 1.0,
 ) -> dict[str, Any]:
-    """Require one-to-one similar copies at one explicitly declared scale.
+    """Exige copias semejantes uno a uno en una escala declarada explícitamente.
 
-    The default remains the original rigid/full-scale contract.  A caller must
-    opt in explicitly to any other uniform scale; identities, facet topology,
-    aspect classes and the scale-adjusted measure metadata remain mandatory.
+    El valor predeterminado conserva el contrato rígido a escala completa. Toda
+    otra escala uniforme requiere aceptación explícita; siguen siendo obligatorios
+    identidades, facetas, clases de aspecto y metadatos de medida ajustados.
     """
 
     uniform_scale = float(expected_uniform_scale)
@@ -724,13 +722,12 @@ _METRIC_ALIASES: dict[str, tuple[str, ...]] = {
 def _validated_backend_uniform_scale(
     raw: Mapping[str, Any], backend_name: str
 ) -> float:
-    """Resolve the only two accepted scales and verify relaxed evidence.
+    """Resuelve las dos escalas aceptadas y verifica la evidencia de relajación.
 
-    Existing full-scale backends predate the explicit field and therefore
-    retain the legacy default of one.  The validated production backend must
-    always declare its scale.  A relaxed declaration is accepted only when the
-    backend also carries the exact-zero/SAT/scale-audit evidence that produced
-    it; independent geometry validation is still repeated afterwards.
+    Los backends a escala completa anteriores al campo explícito conservan el
+    valor heredado uno. El backend productivo siempre debe declarar su escala.
+    Una relajación solo se acepta con evidencia de cero exacto, SAT y auditoría
+    de escala; después se repite la validación geométrica independiente.
     """
 
     from .packing.scale_relaxation import RELAXED_UNIFORM_SCALE
@@ -827,7 +824,7 @@ def _extract_backend_timings(raw: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _append_solver_trace(trace: _TraceWriter, raw: Mapping[str, Any]) -> int:
-    """Copy backend iteration records into the durable benchmark event log."""
+    """Copia iteraciones del backend al registro durable de eventos de la prueba."""
 
     rows = raw.get("trace", raw.get("steps", ()))
     if isinstance(rows, Mapping) or isinstance(rows, (str, bytes)):
@@ -855,7 +852,7 @@ def _post_validate(
     *,
     expected_uniform_scale: float = 1.0,
 ) -> dict[str, Any]:
-    """Run independent geometry/SAT, topology and export roundtrip checks."""
+    """Ejecuta comprobaciones independientes de geometría, SAT, topología y retorno."""
 
     from .cli import _export_and_roundtrip
     from .shape_generation import section_particles
@@ -986,12 +983,11 @@ def _phase(trace: _TraceWriter, timings: dict[str, float], name: str) -> Iterato
 
 @contextmanager
 def _time_limit(seconds: float | None) -> Iterator[None]:
-    """Install an interruptible wall-clock deadline where POSIX permits it.
+    """Instala un límite de reloj interrumpible cuando POSIX lo permite.
 
-    Backends can also cooperate by keeping individual iterations bounded.  On
-    POSIX, ``setitimer`` interrupts normal Python and most NumPy work.  The
-    fallback checks the deadline at phase boundaries and therefore cannot
-    preempt an uncooperative native call.
+    Los backends también cooperan manteniendo acotadas sus iteraciones. En POSIX,
+    ``setitimer`` interrumpe Python y gran parte del trabajo NumPy. La alternativa
+    revisa el límite entre fases y no puede anticipar una llamada nativa no cooperativa.
     """
 
     if seconds is None:
@@ -1092,11 +1088,11 @@ def run_benchmark(
     backend_overrides: Mapping[str, Any] | None = None,
     max_restarts_override: int | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    """Execute one backend/case and always finalize ``report.json``.
+    """Ejecuta un backend y caso, y siempre finaliza ``report.json``.
 
-    Exit codes are 0 for success, 1 for a controlled failure, 124 for timeout,
-    and 130 for interruption.  Exceptions are deliberately converted into a
-    report so callers can compare failed experiments without parsing stderr.
+    Los códigos de salida son 0 para éxito, 1 para fallo controlado, 124 para
+    tiempo agotado y 130 para interrupción. Las excepciones se convierten en un
+    informe para comparar experimentos fallidos sin analizar stderr.
     """
 
     repository_root = Path(__file__).resolve().parents[1]
@@ -1128,8 +1124,8 @@ def run_benchmark(
         resolved_outdir.mkdir(parents=True, exist_ok=True)
     report_path = resolved_outdir / REPORT_FILENAME
     trace_path = resolved_outdir / TRACE_FILENAME
-    # A fresh trace avoids mixing two runs while still leaving every event
-    # from this invocation durable and incrementally readable.
+        # Una traza nueva evita mezclar ejecuciones y deja cada evento de esta
+        # invocación durable y legible de forma incremental.
     trace_path.write_text("", encoding="utf-8")
     trace = _TraceWriter(trace_path)
     started = time.perf_counter()
@@ -1224,8 +1220,8 @@ def run_benchmark(
                 "parameter_hash": _parameter_hash(backend_parameters),
                 "seed": subseeds["placement"],
             }
-            # Persist the fully reconstructed identity before entering the
-            # expensive solver.  A hard process loss still leaves useful data.
+            # Persiste la identidad reconstruida antes del cálculo costoso; una
+            # terminación abrupta todavía deja datos útiles.
             report["timings"] = timings
             _atomic_write_json(report_path, report)
             with _phase(trace, timings, "backend_solve"):
@@ -1279,9 +1275,8 @@ def run_benchmark(
                 "validation"
             ]["sat_and_containment"].get("aggregate_fraction")
             if backend_name == "pybullet_sqp_exact":
-                # Seal the exports while the report is still running.  This
-                # preserves execution-time evidence before final source and
-                # duration bookkeeping in the ``finally`` block.
+            # Sella las exportaciones mientras el informe sigue activo para
+            # conservar evidencia antes del registro final en ``finally``.
                 report["timings"] = timings
                 _atomic_write_json(report_path, report)
         report["status"] = "ok"
@@ -1399,8 +1394,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         options = _parse_json_object(args.backend_options)
     except PackingBenchmarkError as exc:
-        # Parsing failed after argparse identified an output directory.  Route
-        # it through run_benchmark so the same report guarantee applies.
+        # Si el análisis falla tras identificar una salida, lo encamina por
+        # run_benchmark para mantener la misma garantía de informe.
         options = {"__benchmark_option_error__": str(exc)}
     if "__benchmark_option_error__" in options:
         try:

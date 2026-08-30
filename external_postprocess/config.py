@@ -1,9 +1,9 @@
-"""Validated configuration for the external particle/matrix campaign.
+"""Configuración validada de la campaña externa de partículas y matriz.
 
-The configuration in this module is deliberately independent from the normal
-``neper_delaunay`` pipeline.  Values exposed by :class:`CampaignConfig` are
-fully resolved: omitted campaign tables use the canonical G1--G4/S1--S6
-tables, while tables supplied by a caller must match the design plan.
+La configuración de este módulo es independiente del flujo habitual de
+``neper_delaunay``. Los valores expuestos por :class:`CampaignConfig` están
+completamente resueltos: las tablas omitidas usan G1--G4/S1--S6 canónicas y
+las tablas proporcionadas por el llamador deben respetar el contrato previsto.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any, Mapping, Sequence
 
 
 class ConfigError(ValueError):
-    """Raised when an external campaign configuration is invalid."""
+    """Indica que la configuración de una campaña externa es inválida."""
 
 
 ExternalPostprocessConfigError = ConfigError
@@ -59,7 +59,7 @@ def _compact_number(value: float) -> str:
 
 
 def _freeze_json(value: Any) -> Any:
-    """Recursively freeze a resolved JSON-like settings tree."""
+    """Inmoviliza recursivamente un árbol de configuración compatible con JSON."""
 
     if isinstance(value, Mapping):
         return MappingProxyType({str(key): _freeze_json(item) for key, item in value.items()})
@@ -69,7 +69,7 @@ def _freeze_json(value: Any) -> Any:
 
 
 def _thaw_json(value: Any) -> Any:
-    """Return a JSON-serializable copy of a recursively frozen settings tree."""
+    """Devuelve una copia serializable como JSON de un árbol inmovilizado."""
 
     if isinstance(value, Mapping):
         return {str(key): _thaw_json(item) for key, item in value.items()}
@@ -169,7 +169,7 @@ CANONICAL_SCENARIOS = (
     Scenario("S6", "CA4", "A3"),
 )
 
-# Friendly aliases for callers that do not need to distinguish canonical data.
+# Alias sencillos para llamadores que no necesitan distinguir datos canónicos.
 DEFAULT_COARSE_AGGREGATE = CANONICAL_COARSE_AGGREGATE
 DEFAULT_ELONGATED_FRACTIONS = NO_ELONGATED_FRACTIONS
 DEFAULT_GRADATIONS = CANONICAL_GRADATIONS
@@ -183,8 +183,8 @@ class Units:
     stress: str = "MPa"
 
     def __post_init__(self) -> None:
-        # The external file contract is N-mm-MPa.  Supporting another output
-        # system without also converting geometry and loads would be unsafe.
+# El contrato de archivos externos usa N-mm-MPa. Admitir otro sistema de salida
+# sin convertir también la geometría y las cargas sería inseguro.
         if (self.length, self.force, self.stress) != ("mm", "N", "MPa"):
             raise ConfigError("output units must be exactly N-mm-MPa")
 
@@ -219,7 +219,7 @@ _STRESS_TO_PA = MappingProxyType(
 def convert_elastic_modulus(
     value: float, from_unit: str, to_unit: str = "MPa"
 ) -> float:
-    """Convert an elastic modulus between Pa, kPa, MPa and GPa."""
+    """Convierte un módulo elástico entre Pa, kPa, MPa y GPa."""
 
     numeric = _positive_float(value, "elastic modulus")
     if from_unit not in _STRESS_TO_PA:
@@ -585,7 +585,7 @@ class CampaignConfig:
 
 
 def load_config(path: str | Path) -> CampaignConfig:
-    """Load and strictly validate a UTF-8 JSON campaign configuration."""
+    """Carga y valida estrictamente una configuración de campaña JSON UTF-8."""
 
     config_path = Path(path)
     try:

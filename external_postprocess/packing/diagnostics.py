@@ -1,4 +1,4 @@
-"""Deterministic in-memory and JSON/CSV diagnostics for packing solvers."""
+"""Diagnóstico determinista en memoria y en JSON/CSV para los solucionadores."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import numpy as np
 
 
 def json_safe(value: Any) -> Any:
-    """Recursively convert NumPy/dataclass values to stable JSON values."""
+    """Convierte recursivamente valores NumPy y dataclass en valores JSON estables."""
 
     if is_dataclass(value):
         return json_safe(asdict(value))
@@ -80,7 +80,7 @@ class StepMetrics:
 
 
 class DiagnosticTrace:
-    """Append-only trace with stable serialisation and compact summaries."""
+    """Traza de solo anexado, con serialización estable y resúmenes compactos."""
 
     def __init__(self, records: Iterable[StepMetrics] = ()) -> None:
         self._records = list(records)
@@ -121,7 +121,7 @@ class DiagnosticTrace:
 
 @dataclass(frozen=True)
 class JointProgressAssessment:
-    """Endpoint assessment over a window of contact, energy and depth metrics."""
+    """Evalúa los extremos de una ventana de contactos, energía y profundidad."""
 
     plateau: bool
     improved: bool
@@ -166,12 +166,13 @@ def assess_joint_progress(
     relative_improvement: float,
     regression_tolerance: float | None = None,
 ) -> JointProgressAssessment:
-    """Detect a plateau without allowing one metric to hide another's regression.
+    """Detecta una meseta sin permitir que una métrica oculte la regresión de otra.
 
-    A window is improving when at least one endpoint metric decreases materially
-    and neither of the other two regresses beyond the configured relative band.
-    Contact-count changes are discrete, so one removed contact is always material
-    and a one-contact increase is tolerated as short-lived numerical churn.
+    Una ventana mejora cuando al menos una métrica extrema disminuye de forma
+    apreciable y ninguna de las otras dos retrocede más allá de la banda
+    relativa configurada. Los cambios del número de contactos son discretos:
+    eliminar uno siempre es significativo y añadir uno se tolera como una
+    fluctuación numérica transitoria.
     """
 
     if isinstance(window, bool) or not isinstance(window, (int, np.integer)) or window < 2:
@@ -216,11 +217,11 @@ def assess_joint_progress(
         if finish - start > allowed_increase:
             regressions.append(name)
 
-    # Contact creation can be benign while a deep overlap separates into
-    # several much shallower ones.  It is diagnostic churn, not a blocker,
-    # when either continuous penetration metric improves materially.  Energy
-    # or maximum-depth regression remains blocking because it means the soft
-    # overlap state actually worsened.
+    # Crear contactos puede ser inocuo si una superposición profunda se separa
+    # en varias mucho menores. Es una fluctuación de diagnóstico, no un bloqueo,
+    # cuando alguna métrica continua de penetración mejora de forma apreciable.
+    # Una regresión en energía o profundidad máxima sí bloquea, porque indica
+    # que el estado de superposición blanda realmente empeoró.
     blocking_regressions = [name for name in regressions if name != names[0]]
     continuous_progress = any(name in material for name in names[1:])
     improved = bool(material) and not blocking_regressions
@@ -254,7 +255,7 @@ def joint_plateau_detected(
     relative_improvement: float,
     regression_tolerance: float | None = None,
 ) -> bool:
-    """Convenience predicate for :func:`assess_joint_progress`."""
+    """Predicado auxiliar para :func:`assess_joint_progress`."""
 
     return assess_joint_progress(
         history,

@@ -1,4 +1,4 @@
-"""Auditable validation gates for generated external geometries and files."""
+"""Puertas auditables para validar geometrías y archivos externos generados."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import numpy as np
 
 
 class ValidationError(ValueError):
-    """A generated case does not satisfy a mandatory acceptance gate."""
+    """Indica que un caso generado no satisface una puerta de aceptación."""
 
 
 def _value(item: object, name: str, default: Any = None) -> Any:
@@ -39,7 +39,7 @@ def polygon_signed_area(vertices: Sequence[Sequence[float]]) -> float:
 
 
 def polyhedron_signed_volume(vertices: Sequence[Sequence[float]], facets: Sequence[Sequence[int]]) -> float:
-    """Return volume magnitude from polygonal faces, regardless of input winding."""
+    """Devuelve el volumen de caras poligonales sin depender de su orientación."""
 
     if not vertices:
         return 0.0
@@ -117,7 +117,7 @@ def _closed_polyhedron(facets: Sequence[Sequence[int]]) -> bool:
 def _aabb_candidate_pairs(
     particles: Sequence[object], tolerance: float
 ):
-    """Yield only pairs whose axis-aligned bounds can overlap."""
+    """Produce solo pares cuyas cajas alineadas pueden solaparse."""
 
     records = []
     for index, particle in enumerate(particles):
@@ -153,7 +153,7 @@ def validate_geometry(
     overlap_tolerance: float = 1.0e-10,
     minimum_feature_size: float = 0.0,
 ) -> dict[str, Any]:
-    """Validate measures, shapes, containment, overlap and aspect classes."""
+    """Valida medidas, formas, contención, solape y clases de aspecto."""
 
     dimension = len(domain)
     if dimension not in (2, 3) or any(not math.isfinite(v) or v <= 0.0 for v in domain):
@@ -280,8 +280,8 @@ def validate_geometry(
                 )
         measures.append(measure)
 
-    # Import lazily so this module remains usable for diagnostics if placement
-    # dependencies are themselves malformed.
+    # Importa de forma diferida para mantener disponibles los diagnósticos aunque
+    # las dependencias de colocación estén malformadas.
     try:
         from .placement import sat_overlap
 
@@ -294,8 +294,8 @@ def validate_geometry(
                     f"{_value(second, 'particle_id', second_index + 1)} se solapan"
                 )
     except (ImportError, TypeError):
-        # Pairwise overlap is also checked by placement.  A missing optional
-        # API is recorded explicitly rather than making unrelated validators fail.
+        # La colocación también comprueba solapes. Una API opcional ausente se
+        # registra explícitamente sin hacer fallar validadores no relacionados.
         pass
 
     total_measure = math.fsum(measures)
@@ -345,7 +345,7 @@ def validate_geometry(
 
 
 def validate_topology(topology: object, domain: Sequence[float], *, tolerance: float = 1.0e-9) -> dict[str, Any]:
-    """Validate consecutive IDs and all connectivity references by duck typing."""
+    """Valida identificadores consecutivos y referencias mediante tipado estructural."""
 
     problems: list[str] = []
     nodes = tuple(_value(topology, "nodes", ()))
@@ -458,10 +458,10 @@ def validate_output_files(
     dimension: int,
     materials: object | None = None,
 ) -> dict[str, Any]:
-    """Check the external text contract and explicit matrix description.
+    """Comprueba el contrato de texto y la descripción explícita de la matriz.
 
-    When ``materials`` is supplied, every element row is classified from its
-    ``E, nu`` signature and at least one matrix row is mandatory.
+    Si se proporciona ``materials``, cada fila de elemento se clasifica por su
+    firma ``E, nu`` y se exige al menos una fila de matriz.
     """
 
     directory = Path(outdir)
@@ -547,7 +547,7 @@ def validate_output_files(
 
 
 def write_json(path: Path | str, value: object) -> Path:
-    """Write deterministic JSON reports and dataclasses using UTF-8."""
+    """Escribe informes JSON y clases de datos deterministas en UTF-8."""
 
     def convert(item: object) -> object:
         if is_dataclass(item):

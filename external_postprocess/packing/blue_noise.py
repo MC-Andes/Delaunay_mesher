@@ -1,4 +1,4 @@
-"""Deterministic equivalent-sphere blue-noise preconditioning."""
+"""Preacondicionamiento determinista de ruido azul con esferas equivalentes."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def _radical_inverse(index: int, base: int) -> float:
 
 
 def halton_point(index: int, dimension: int) -> np.ndarray:
-    """Return a deterministic low-discrepancy point in the unit cube."""
+    """Devuelve un punto determinista de baja discrepancia en el cubo unitario."""
 
     if index < 1 or dimension not in (2, 3):
         raise ValueError("Halton index must be positive and dimension 2 or 3")
@@ -98,7 +98,7 @@ def _initial_centers(
                 scale = radii[np.asarray(placed, dtype=int)] + radius
                 score = float(np.min((distances - scale) / np.maximum(scale, _EPS)))
             else:
-                # Prefer the center for the first/largest sphere.
+                # Se prefiere el centro para la primera esfera, que es la mayor.
                 score = -float(np.linalg.norm(candidate - 0.5 * (lower + upper)))
             if score > best_score:
                 best_score = score
@@ -139,7 +139,7 @@ def sphere_penalty(
     *,
     tolerance: float = 0.0,
 ) -> tuple[float, int, float, np.ndarray]:
-    """Return quadratic sphere/wall energy and simultaneous repulsive forces."""
+    """Calcula la energía cuadrática esfera-pared y las fuerzas repulsivas simultáneas."""
 
     count, dimension = centers.shape
     forces = np.zeros((count, dimension), dtype=float)
@@ -245,7 +245,7 @@ def precondition_centers(
     seed: int,
     settings: BlueNoiseSettings | None = None,
 ) -> BlueNoiseResult:
-    """Distribute equivalent-sphere centers using blue-noise candidates/growth."""
+    """Distribuye centros de esferas equivalentes mediante candidatos y crecimiento de ruido azul."""
 
     options = settings or BlueNoiseSettings()
     items = tuple(particles)

@@ -11,6 +11,7 @@ test_output/
 *.pos
 *.zip
 *.md
+!README.md
 visualizations/
 external_campaign*/
 

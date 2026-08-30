@@ -86,7 +86,7 @@ def test_joint_power_includes_torque_and_negative_total_resets_both_velocities()
         np.ones(1),
         np.array([2.0]),
     )
-    # Before FIRE mixing: v_x=-0.1 and omega_z=1.1, hence P=1.0.
+    # Antes de la mezcla FIRE: v_x=-0.1 y omega_z=1.1; por tanto, P=1.0.
     assert power == pytest.approx(1.0)
     assert positive.resets == 0
 

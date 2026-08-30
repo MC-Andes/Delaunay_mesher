@@ -535,7 +535,7 @@ def test_gate_d_summary_fails_closed_on_invalid_gate_c_evidence(
             evidence["gate_c_reports"][case_id],
             lambda payload: payload.__setitem__("success", False),
         )
-        # Deliberately do not refresh the signed report hash in the summary.
+    # Deliberadamente no se actualiza en el resumen el hash del informe firmado.
     else:
         def add_contact(payload: dict[str, Any]) -> None:
             payload["sqp"]["final_metrics"]["contact_count"] = 1

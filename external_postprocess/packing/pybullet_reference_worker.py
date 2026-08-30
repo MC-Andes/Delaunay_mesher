@@ -1,8 +1,8 @@
-"""Pure Python 3.11/PyBullet worker for the isolated Gate-A reference.
+"""Proceso Python 3.11/PyBullet puro para la referencia aislada de puerta A.
 
-This file intentionally imports no project module.  The Python 3.12
-controller exchanges only numeric NPZ poses with this process, keeping the
-optional PyBullet environment separate from the campaign environment.
+Este archivo no importa deliberadamente ningún módulo del proyecto. El
+controlador Python 3.12 solo intercambia poses NPZ numéricas con este proceso,
+lo que mantiene el entorno PyBullet opcional separado del entorno de campaña.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import pybullet
 
 if __package__:
     from .worker_path_guard import assert_outside_official_campaign
-else:  # pragma: no cover - isolated interpreter executes this file directly
+else:  # pragma: no cover - el intérprete aislado ejecuta este archivo
     from worker_path_guard import assert_outside_official_campaign
 
 

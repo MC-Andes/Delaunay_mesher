@@ -1,4 +1,4 @@
-"""Deterministic expansion of the canonical 72-case campaign."""
+"""Expansión determinista de la campaña canónica de 72 casos."""
 
 from __future__ import annotations
 
@@ -58,11 +58,11 @@ def derive_case_seed(
     gradation_code: str,
     replicate: int,
 ) -> int:
-    """Derive a stable unsigned 64-bit case seed using SHA-256.
+    """Deriva con SHA-256 una semilla estable de 64 bits sin signo para el caso.
 
-    JSON encoding gives the tuple an unambiguous, version-independent byte
-    representation.  In particular, this does not depend on Python's salted
-    ``hash()`` implementation.
+    La codificación JSON proporciona a la tupla una representación en bytes
+    inequívoca e independiente de la versión. En particular, no depende de la
+    implementación con sal de ``hash()`` de Python.
     """
 
     if isinstance(master_seed, bool) or not isinstance(master_seed, int):
@@ -94,7 +94,7 @@ derive_seed = derive_case_seed
 
 
 def derive_subseed(seed: int, namespace: str, index: int = 0) -> int:
-    """Create deterministic independent random streams within one case."""
+    """Crea flujos aleatorios deterministas e independientes dentro de un caso."""
 
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ConfigError("seed must be an integer")
@@ -144,7 +144,7 @@ generate_campaign = expand_campaign
 
 
 def campaign_manifest(config: CampaignConfig) -> dict[str, Any]:
-    """Return a JSON-serializable, audit-ready campaign manifest."""
+    """Devuelve un manifiesto de campaña auditable y serializable como JSON."""
 
     cases = expand_campaign(config)
     return {

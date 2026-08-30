@@ -1,8 +1,8 @@
-"""Fail-closed, isolated runner for packing-validation Gate D.
+"""Ejecutor aislado y de cierre seguro para la puerta D de validación.
 
-Gate D admits exactly 18 cases: CA2/CA3/CA4, A2, G1/G4 and three
-replicates.  Each invocation writes to one fresh, explicitly selected case
-directory.  There is no campaign or resume path.
+La puerta D admite exactamente 18 casos: CA2/CA3/CA4, A2, G1/G4 y tres
+réplicas. Cada invocación escribe en un directorio nuevo del caso seleccionado
+explícitamente. No permite ejecutar ni reanudar una campaña.
 """
 
 from __future__ import annotations
@@ -105,7 +105,7 @@ def _zero_terminal_metrics(metrics: Mapping[str, Any]) -> bool:
 
 
 def _uniform_scale_policy(report: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate strict scale 1 or the one explicitly approved 0.999 fallback."""
+    """Valida la escala estricta 1 o la única alternativa 0.999 aprobada."""
 
     explicit_scale = "final_uniform_scale" in report
     raw_scale = report.get("final_uniform_scale", 1.0)
@@ -191,7 +191,7 @@ def run_gate_d_case(
     pybullet_settings: PyBulletReferenceSettings | None = None,
     sqp_settings: SqpFinishSettings | None = None,
 ) -> dict[str, Any]:
-    """Run and validate exactly one fresh Gate-D case artifact."""
+    """Ejecuta y valida exactamente un artefacto nuevo de la puerta D."""
 
     requested_case = str(case_id)
     if requested_case not in GATE_D_CASES:
@@ -257,7 +257,7 @@ def run_gate_d_case(
             pybullet_settings=bullet_options,
             sqp_settings=polish_options,
         )
-    except Exception as exc:  # fail closed around isolated external workers
+    except Exception as exc:  # Cierre seguro ante fallos de procesos externos aislados.
         report["reason"] = "reference_execution_raised"
         report["error"] = f"{type(exc).__name__}: {exc}"
         report["total_seconds"] = perf_counter() - started

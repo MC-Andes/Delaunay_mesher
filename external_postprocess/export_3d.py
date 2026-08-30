@@ -1,4 +1,4 @@
-"""Exact deterministic writer for the external 3-D text contract."""
+"""Escritor determinista exacto del contrato externo de texto 3D."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from .topology import Topology, coerce_materials
 
 
 class Export3DError(ValueError):
-    """Raised when a topology cannot be written without contract loss."""
+    """Indica que una topología no puede escribirse sin perder el contrato."""
 
 
 @dataclass(frozen=True)
@@ -48,10 +48,10 @@ def write_3d(
     boundary_conditions: object | None = None,
     materials: object | None = None,
 ) -> Exported3DFiles:
-    """Write the four headerless UTF-8 files of the 3-D contract.
+    """Escribe los cuatro archivos UTF-8 sin encabezado del contrato 3D.
 
-    Signed face and edge IDs retain orientation.  The corresponding entity
-    files always store the positive canonical entity exactly once.
+    Los identificadores con signo de caras y aristas conservan la orientación.
+    Los archivos de entidades guardan una sola vez la entidad canónica positiva.
     """
 
     if topology.dimension != 3:
@@ -101,7 +101,7 @@ def write_3d(
     for face in topology.faces:
         if len(face.edges) < 3 or any(reference == 0 or abs(reference) > len(topology.edges) for reference in face.edges):
             raise Export3DError(f"face {face.face_id} has invalid oriented edges")
-        # Check the oriented edges really form the stored node cycle.
+        # Comprueba que las aristas orientadas formen realmente el ciclo nodal.
         directed = []
         for reference in face.edges:
             edge = topology.edges[abs(reference) - 1]

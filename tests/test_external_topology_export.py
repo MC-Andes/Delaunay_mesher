@@ -191,7 +191,7 @@ def test_2d_files_are_exact_deterministic_and_roundtrip(tmp_path: Path):
     assert file_report["element_phase_counts"] == {"matrix": 1, "aggregate": 1}
     loaded = read_2d(tmp_path / "one", topology.materials)
     assert loaded.topology.elements == tuple(
-        # particle_id is intentionally not part of the external file contract.
+    # particle_id no forma parte deliberadamente del contrato de archivo externo.
         element if element.particle_id is None else element.__class__(
             element.element_id, element.phase, element.E, element.nu,
             element.node_loops, element.faces, None,

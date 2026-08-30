@@ -1,10 +1,10 @@
-"""Fail-closed authorization for the production 3-D packing campaign.
+"""Autorización con rechazo seguro para la campaña productiva 3D.
 
-This module is deliberately separate from every solver and campaign loop.  It
-can issue an authorization only after re-auditing Gates D and E and verifying
-the byte inventory of the twelve historical cases.  The CLI consumes the
-result as an immutable precondition; it cannot use this module to generate a
-case or repair evidence.
+Este módulo está separado de todos los solucionadores y bucles de campaña. Solo
+puede emitir un permiso tras volver a auditar las Puertas D y E y verificar el
+inventario byte a byte de los doce casos históricos. La CLI consume el resultado
+como precondición inmutable; no puede usar este módulo para generar casos ni
+reparar evidencia.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ EXPECTED_CANARY_RUNS = (
 
 
 class GateEAuthorizationError(ValueError):
-    """Raised when campaign authorization evidence is incomplete or changed."""
+    """Indica que la evidencia de autorización está incompleta o cambió."""
 
 
 def _utc_now() -> str:
@@ -198,7 +198,7 @@ def _atomic_json(path: Path, payload: Mapping[str, Any]) -> None:
 
 
 def _source_bundle(repository: Path) -> dict[str, Any]:
-    """Hash all Python campaign source plus its launcher and production config."""
+    """Calcula el hash del código, lanzador y configuración productiva."""
 
     source_root = repository / "external_postprocess"
     paths = sorted(path for path in source_root.rglob("*.py") if path.is_file())
@@ -490,12 +490,12 @@ def validate_authorized_runtime_binding(
     repository_root: str | Path,
     production_config: str | Path,
 ) -> dict[str, Any]:
-    """Revalidate only mutable execution-time bindings during a long run.
+    """Revalida solo los vínculos mutables durante una ejecución prolongada.
 
-    This deliberately does not re-audit Gate D/E evidence or campaign exports.
-    The full authorization check does that once before acquiring the campaign
-    lock.  This lightweight check is safe to call immediately before and after
-    every newly generated case to close the code/venv TOCTOU window.
+    No vuelve a auditar la evidencia de las Puertas D/E ni las exportaciones. La
+    autorización completa lo hace una vez antes de adquirir el bloqueo. Esta
+    comprobación ligera puede ejecutarse antes y después de cada caso nuevo para
+    cerrar la ventana TOCTOU entre el código y el entorno virtual.
     """
 
     from .packing.gate_e_summary import probe_production_worker_environments
@@ -561,7 +561,7 @@ def verify_authorized_historical_inventory(
     repository_root: str | Path,
     campaign_outdir: str | Path,
 ) -> dict[str, Any]:
-    """Recheck only the protected twelve-case byte inventory at finalization."""
+    """Recomprueba al finalizar solo el inventario de los doce casos protegidos."""
 
     repository = _repository(repository_root)
     outdir = _exact_repository_path(
@@ -693,7 +693,7 @@ def issue_gate_e_authorization(
     official_campaign_outdir: str | Path,
     authorization_path: str | Path,
 ) -> dict[str, Any]:
-    """Re-audit all prerequisites and atomically issue the one campaign permit."""
+    """Reaudita los requisitos y emite atómicamente el único permiso de campaña."""
 
     repository = _repository(repository_root)
     config_path = _exact_repository_path(
@@ -813,7 +813,7 @@ def validate_gate_e_authorization(
     campaign_outdir: str | Path,
     backend: str,
 ) -> dict[str, Any]:
-    """Validate an issued authorization and the protected cases read-only."""
+    """Valida en modo de solo lectura un permiso emitido y los casos protegidos."""
 
     repository = _repository(repository_root)
     auth_path = _exact_repository_path(

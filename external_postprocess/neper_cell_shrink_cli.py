@@ -1,4 +1,4 @@
-"""Research CLI for the Neper-cell shrink placement strategy."""
+"""CLI de investigación para la estrategia de encogimiento de celdas de Neper."""
 
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ def generate_neper_cell_shrink_case(
     allow_cuboctahedral_fallback: bool = True,
     previews: bool = False,
 ) -> dict[str, Any]:
-    """Generate and validate one 3-D case from an existing Neper TESS."""
+    """Genera y valida un caso 3D a partir de una TESS existente de Neper."""
 
     output = assert_outside_official_campaign(outdir)
     if config.dimension != 3:
@@ -168,7 +168,7 @@ def generate_neper_cell_shrink_case(
         expected_fraction=expected_fraction,
         expected_elongated_fraction=sample.report.target_elongated_fraction,
         maximum_aspect_ratio=maximum_aspect,
-        # The user explicitly waived an exact Neper face-count guarantee.
+    # El usuario eximió explícitamente la garantía exacta del número de caras.
         face_count_range=None,
         minimum_feature_size=float(config.shape_generation["minimum_feature_size"]),
         overlap_tolerance=float(config.placement["tolerance"]),
@@ -276,7 +276,7 @@ def generate_neper_cell_shrink_case_from_neper(
     allow_cuboctahedral_fallback: bool = True,
     previews: bool = False,
 ) -> dict[str, Any]:
-    """Generate an isolated Neper TESS and immediately shrink one case."""
+    """Genera una TESS aislada de Neper y encoge inmediatamente un caso."""
 
     output = assert_outside_official_campaign(outdir)
     sample = sample_case(config, case)

@@ -1,10 +1,10 @@
-"""Reusable SQP/exact terminal pipeline for an already placed population.
+"""Flujo final SQP/exacto reutilizable para una población ya colocada.
 
-The pipeline deliberately knows nothing about campaign cases, configuration
-files, frozen-pose fixtures, output directories, or exporters.  It only
-operates on explicit geometry and returns all solver evidence in memory so a
-reference runner or a production adapter can apply its own persistence and
-validation policy.
+El flujo ignora deliberadamente los casos de campaña, archivos de configuración,
+datos de poses congeladas, directorios de salida y exportadores. Solo opera sobre
+geometría explícita y devuelve en memoria todas las evidencias del solucionador,
+para que un ejecutor de referencia o adaptador de producción aplique su propia
+política de persistencia y validación.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ RESIDUAL_ROTATION_SETTINGS = RotationSettings(
 
 @dataclass(frozen=True)
 class SqpExactFinishResult:
-    """In-memory result of the reusable terminal packing pipeline."""
+    """Resultado en memoria del flujo final reutilizable de empaquetamiento."""
 
     particles: tuple[PlacedParticle, ...]
     success: bool
@@ -62,7 +62,7 @@ def residual_rotation_escape(
     clearance: float,
     settings: RotationSettings = RESIDUAL_ROTATION_SETTINGS,
 ) -> tuple[tuple[PlacedParticle, ...], list[dict[str, Any]]]:
-    """Try deterministic, energy-decreasing rotations on a residual net."""
+    """Prueba rotaciones deterministas que reduzcan la energía de la red residual."""
 
     population = tuple(particles)
     reports: list[dict[str, Any]] = []
@@ -119,12 +119,12 @@ def finish_sqp_exact(
     worker_python: str | Path,
     settings: SqpFinishSettings | None = None,
 ) -> SqpExactFinishResult:
-    """Exhaust the validated terminal solver sequence on explicit geometry.
+    """Agota la secuencia final validada del solucionador sobre geometría explícita.
 
-    The full-scale SQP/exact sequence is always exhausted first.  The approved
-    uniform ``0.999`` relaxation is only attempted as the terminal fallback;
-    :func:`relax_uniform_scale` accepts it only with exact-zero contact metrics
-    and an independent all-pairs SAT validation.
+    Siempre se agota primero la secuencia SQP/exacta a escala completa. La
+    relajación uniforme ``0.999`` aprobada solo se intenta como último recurso;
+    :func:`relax_uniform_scale` la acepta únicamente con métricas de contacto
+    exactamente nulas y una validación SAT independiente de todos los pares.
     """
 
     population = tuple(particles)
@@ -157,8 +157,8 @@ def finish_sqp_exact(
     continuation_results: list[tuple[int, str, Any]] = []
 
     if not result.success:
-        # The global QP and pair projector remove complementary parts of a
-        # dense contact network, so alternate them under a deterministic cap.
+    # El QP global y el proyector por pares eliminan partes complementarias de
+    # una red densa de contactos, por lo que se alternan bajo un límite determinista.
         exact_result = finish_exact(
             final_particles,
             lower_bound,

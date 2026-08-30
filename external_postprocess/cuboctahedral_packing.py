@@ -1,10 +1,10 @@
-"""Reproducibly randomized non-overlapping packing of equiaxial cuboctahedra.
+"""Empaquetamiento aleatorio reproducible de cuboctaedros equiaxiales sin solape.
 
-This is the conservative fallback for Neper cells whose rounded interior
-capacity is smaller than the requested inclusion.  A cuboctahedron is the
-maximally corner-truncated cube: it has 14 faces, unit covariance aspect ratio,
-and occupies exactly 5/6 of its axis-aligned bounding cube.  Disjoint bounding
-cubes therefore prove that the particles cannot overlap.
+Es la alternativa conservadora cuando la capacidad interior redondeada de las
+celdas de Neper es menor que la inclusión solicitada. Un cuboctaedro es el cubo
+con truncamiento máximo de esquinas: tiene 14 caras, relación de aspecto unitaria
+según la covarianza y ocupa exactamente 5/6 de su caja envolvente alineada con
+los ejes. Por tanto, cajas envolventes disjuntas demuestran la ausencia de solape.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from .shape_generation import (
 
 
 class CuboctahedralPackingError(ValueError):
-    """The requested cuboctahedral bounding boxes cannot be packed."""
+    """Indica que las cajas cuboctaédricas solicitadas no se pueden empaquetar."""
 
 
 @dataclass(frozen=True)
@@ -236,7 +236,7 @@ def _layout_score(
     slot_sides: np.ndarray,
     lengths: tuple[float, float, float],
 ) -> tuple[float, dict[str, float]]:
-    """Score spatial imbalance and size-position dependence in one layout."""
+    """Puntúa el desequilibrio espacial y la dependencia tamaño-posición."""
 
     normalized = centers / np.asarray(lengths, dtype=float)
     size_ranks = _average_ranks(slot_sides)
@@ -275,8 +275,8 @@ def _layout_score(
     occupied_fraction = float(np.count_nonzero(counts) / cell_count)
     center_mean_deviation = float(np.max(np.abs(np.mean(normalized, axis=0) - 0.5)))
 
-    # Cramer's V on size quartile x octant catches non-linear segregation that
-    # simple axis correlations can miss.
+    # La V de Cramér entre cuartil de tamaño y octante detecta la segregación no
+    # lineal que pueden pasar por alto las correlaciones simples por eje.
     order = np.argsort(slot_sides, kind="stable")
     quartiles = np.empty(len(order), dtype=int)
     quartiles[order] = np.minimum(
@@ -341,13 +341,13 @@ def _jitter_cuboctahedra(
     sweeps: int,
     tolerance: float,
 ) -> tuple[tuple[PlacedParticle, ...], dict[str, Any]]:
-    """Diffuse axis-aligned cuboctahedra using their exact Minkowski test.
+    """Difunde cuboctaedros alineados usando su prueba exacta de Minkowski.
 
-    Homothetic cuboctahedra with half-side ``a`` are described by
-    ``max(|x|)<=a`` and ``sum(|x|)<=2a``.  Their Minkowski sum has the same
-    inequalities with ``a=a1+a2``.  This makes every accepted Monte-Carlo move
-    an exact non-overlap decision while allowing particles to cross the AABB
-    planes used only for initialization.
+    Los cuboctaedros homotéticos de semilado ``a`` se describen mediante
+    ``max(|x|)<=a`` y ``sum(|x|)<=2a``. Su suma de Minkowski conserva estas
+    desigualdades con ``a=a1+a2``. Así, cada movimiento de Monte Carlo aceptado
+    decide exactamente el no solape y permite cruzar los planos de las cajas
+    alineadas usados únicamente durante la inicialización.
     """
 
     if sweeps < 0:
@@ -433,7 +433,7 @@ def _event_chain_cuboctahedra(
     chains_per_particle: int,
     tolerance: float,
 ) -> tuple[tuple[PlacedParticle, ...], dict[str, Any]]:
-    """Apply rejection-free coordinate event chains to the hard particles."""
+    """Aplica cadenas de eventos por coordenada sin rechazo a partículas rígidas."""
 
     ordered_particles = sorted(particles, key=lambda item: int(item.particle_id))
     ordered_slots = sorted(slots, key=lambda item: int(item.particle_id))
@@ -550,12 +550,12 @@ def pack_cuboctahedral_particles(
     decorrelation_sweeps: int = 512,
     event_chains_per_particle: int = 4,
 ) -> CuboctahedralPackingResult:
-    """Pack exact-volume cuboctahedra in randomized disjoint guillotine slots.
+    """Empaqueta cuboctaedros de volumen exacto en celdas guillotina aleatorias.
 
-    Randomization only reflects every split to a seeded corner.  Child-box
-    dimensions and the canonical packing tree are unchanged, so the
-    conservative containment, capacity and non-overlap proof is kept.  Several
-    cheap reflected layouts are scored and the least segregated is retained.
+    La aleatorización refleja cada división hacia una esquina determinada por
+    la semilla. Las dimensiones de las cajas hijas y el árbol canónico no cambian,
+    por lo que se conserva la prueba de contención, capacidad y no solape. Se
+    puntúan varias disposiciones reflejadas económicas y se elige la menos segregada.
     """
 
     lengths = _box_lengths(box)
@@ -618,10 +618,10 @@ def pack_cuboctahedral_particles(
             "cuboctahedral bounding slots exceed the specimen volume"
         )
 
-    # Prefer the finest feasible class-balanced spatial strata.  Difficult G1
-    # cases fall back to four 100 x 50 x 100 slabs; finer gradations can use 16
-    # or eight cells and therefore start with substantially better local mixing.
-    # The subsequent hard-particle diffusion erases the temporary cell planes.
+    # Prefiere los estratos espaciales factibles más finos y equilibrados por clase.
+    # G1 recurre a cuatro estratos de 100 x 50 x 100; gradaciones más finas usan 16.
+    # Los casos difíciles de G1 usan menos celdas y parten de una mezcla local mejor.
+    # La difusión posterior de partículas rígidas borra los planos temporales.
     if spatial_stratification and len(ranked) >= 16:
         rejected_strata: list[dict[str, object]] = []
         for grid in ((2, 4, 2), (2, 2, 2), (1, 4, 1), (1, 2, 1)):

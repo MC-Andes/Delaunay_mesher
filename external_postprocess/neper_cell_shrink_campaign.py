@@ -1,4 +1,4 @@
-"""Parallel, resumable 72-case campaign for rounded 3-D inclusions."""
+"""Campaña paralela y reanudable de 72 casos con inclusiones redondeadas 3D."""
 
 from __future__ import annotations
 
@@ -315,7 +315,7 @@ def run_campaign(
     neper_maximum_iterations: int = 5000,
     neper_timeout: float | None = None,
 ) -> dict[str, Any]:
-    """Generate selected cases and return the final campaign report."""
+    """Genera los casos seleccionados y devuelve el informe final de campaña."""
 
     root = assert_outside_official_campaign(outdir)
     if (source_tessellation is None) == (neper is None):

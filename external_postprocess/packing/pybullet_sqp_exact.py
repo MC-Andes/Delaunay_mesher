@@ -1,12 +1,12 @@
-"""Production PyBullet -> SQP/exact packing backend.
+"""Motor de producción PyBullet seguido de SQP y acabado exacto.
 
-This adapter deliberately contains no physics or terminal optimization of its
-own.  It reproduces restart zero of the validated blue-noise initializer and
-then delegates, in order, to :func:`simulate_population` and
-:func:`finish_sqp_exact`.  Acceptance is fail-closed: every terminal contact
-metric must be exactly zero, the independent all-pairs SAT validator must pass,
-and every source particle must survive either rigidly at scale one or as the
-single approved ``0.999`` similarity.
+Este adaptador no contiene deliberadamente física ni optimización final propia.
+Reproduce el reinicio cero del inicializador de ruido azul validado y delega, en
+orden, en :func:`simulate_population` y :func:`finish_sqp_exact`. La aceptación
+es de cierre seguro: todas las métricas finales de contacto deben ser exactamente
+cero, el validador SAT independiente de todos los pares debe aprobar y cada
+partícula original debe conservarse rígidamente a escala uno o mediante la única
+semejanza ``0.999`` aprobada.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ def _strict_dataclass(
     *,
     defaults: Mapping[str, Any] | None = None,
 ) -> Any:
-    """Build one nested settings object without accepting stray keys."""
+    """Construye una configuración anidada sin aceptar claves desconocidas."""
 
     if isinstance(value, cls):
         return value
@@ -66,7 +66,7 @@ def _strict_dataclass(
 
 @dataclass(frozen=True)
 class IsolatedWorkerSettings:
-    """Explicit interpreter paths for the two optional dependency islands."""
+    """Rutas explícitas a los intérpretes de los dos entornos opcionales."""
 
     pybullet_python: str
     sqp_python: str
@@ -87,10 +87,11 @@ class IsolatedWorkerSettings:
 
 @dataclass(frozen=True)
 class PyBulletSqpExactSettings:
-    """Strict nested settings for the production adapter.
+    """Configuración anidada estricta para el adaptador de producción.
 
-    Worker paths have no defaults by design.  Numerical sections retain the
-    validated defaults, including SQP's sixteen-contact exact handoff.
+    Las rutas de procesos no tienen valores predeterminados deliberadamente.
+    Las secciones numéricas conservan los valores validados, incluida la entrega
+    exacta de SQP al alcanzar dieciséis contactos.
     """
 
     workers: IsolatedWorkerSettings
@@ -177,10 +178,10 @@ def _exact_zero(metrics: Mapping[str, Any]) -> bool:
 def _worker_paths(settings: PyBulletSqpExactSettings) -> dict[str, str]:
     root = Path(__file__).resolve().parent
     return {
-        # Do not call Path.resolve() on virtual-environment launchers.  Their
-        # ``bin/python`` is commonly a symlink to the base interpreter; running
-        # the resolved target would silently drop the venv's PyBullet/OSQP
-        # site-packages.  abspath normalizes the path without dereferencing it.
+    # No se aplica Path.resolve() a lanzadores de entornos virtuales. Su
+    # ``bin/python`` suele enlazar al intérprete base y ejecutar el destino
+    # resuelto omitiría silenciosamente los paquetes PyBullet/OSQP del entorno.
+    # abspath normaliza la ruta sin desreferenciarla.
         "pybullet_python": os.path.abspath(
             os.path.expanduser(settings.workers.pybullet_python)
         ),
@@ -197,7 +198,7 @@ def _worker_paths(settings: PyBulletSqpExactSettings) -> dict[str, str]:
 
 
 def _solver_versions(value: Any) -> list[str]:
-    """Collect persisted isolated-QP versions without assuming one SQP path."""
+    """Recopila versiones QP aisladas persistidas sin asumir una sola ruta SQP."""
 
     versions: set[str] = set()
     if isinstance(value, Mapping):
@@ -232,7 +233,7 @@ def _single_solver_worker_value(value: Any, field: str) -> str | None:
 
 
 def _scale_evidence_valid(finish: Any) -> bool:
-    """Cross-check the terminator's declared scale and relaxation evidence."""
+    """Contrasta la escala declarada por el terminador y sus evidencias de relajación."""
 
     report = finish.report
     if not isinstance(report, Mapping):
@@ -278,7 +279,7 @@ def _initial_restart_zero(
     placement: PlacementSettings,
     numerical: PyBulletSqpExactSettings,
 ) -> tuple[tuple[PlacedParticle, ...], dict[str, Any]]:
-    """Reproduce the reference runner's restart-zero seed tree exactly."""
+    """Reproduce exactamente el árbol de semillas del reinicio cero de referencia."""
 
     root = np.random.SeedSequence(int(seed))
     restart = root.spawn(placement.max_restarts + 1)[0]
@@ -313,7 +314,7 @@ def _initial_restart_zero(
 
 
 class PyBulletSqpExactBackend:
-    """Validated three-dimensional production packing backend."""
+    """Motor validado de empaquetamiento tridimensional para producción."""
 
     name = "pybullet_sqp_exact"
     version = BACKEND_ALGORITHM_VERSION

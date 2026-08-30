@@ -1,9 +1,9 @@
-"""Deterministic global topology for the external particle/matrix exporter.
+"""Topología global determinista para exportar partículas y matriz.
 
-The module intentionally uses duck typing for placed particles.  A 2-D
-particle only needs ``particle_id`` and cyclic ``vertices`` attributes.  A
-3-D particle additionally needs ``facets`` containing local vertex indices.
-No geometry package is required.
+El módulo usa deliberadamente tipado estructural para partículas ubicadas. Una
+partícula 2D solo necesita ``particle_id`` y ``vertices`` cíclicos; en 3D también
+requiere ``facets`` con índices locales de vértices. No necesita paquetes de
+geometría externos.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import Iterable, Mapping, Sequence
 
 
 class TopologyError(ValueError):
-    """Raised when geometry cannot be represented by the topology contract."""
+    """Indica que el contrato topológico no puede representar la geometría."""
 
 
 @dataclass(frozen=True)
@@ -99,7 +99,7 @@ class Element:
 
     @property
     def nodes(self) -> tuple[int, ...]:
-        """The sole node loop of a simple 2-D element."""
+        """Devuelve el único lazo nodal de un elemento 2D simple."""
 
         if len(self.node_loops) != 1:
             raise TopologyError(
@@ -177,10 +177,10 @@ def _material_value(source: object, name: str) -> object:
 
 
 def coerce_materials(materials: object | None) -> tuple[Material, Material]:
-    """Return validated matrix and aggregate materials.
+    """Devuelve materiales validados de matriz y agregado.
 
-    ``materials`` may be a mapping or an object with ``matrix`` and
-    ``aggregate`` members; each material may likewise be a mapping or object.
+    ``materials`` puede ser un mapeo o un objeto con miembros ``matrix`` y
+    ``aggregate``; cada material también puede ser un mapeo o un objeto.
     """
 
     if materials is None:
@@ -219,7 +219,7 @@ def _point(value: object, dimension: int, label: str) -> tuple[float, ...]:
 
 
 def signed_polygon_area(points: Sequence[Sequence[float]]) -> float:
-    """Signed 2-D polygon area (positive for counter-clockwise order)."""
+    """Calcula el área con signo 2D, positiva en sentido antihorario."""
 
     if len(points) < 3:
         return 0.0
@@ -539,8 +539,8 @@ def _build_2d_partition(
     edges = _EdgeRegistry()
     matrix, aggregate = materials
     elements: list[Element] = []
-    # Matrix cells are deliberately numbered first so phase inference survives
-    # the deliberately minimal external file format.
+    # Las celdas de matriz se numeran primero para conservar la inferencia de fase
+    # en el formato externo deliberadamente mínimo.
     cells: list[tuple[str, int | None, tuple[tuple[float, float], ...]]] = []
     for ix in range(len(xs) - 1):
         for iy in range(len(ys) - 1):
@@ -572,7 +572,7 @@ def _box_vertices(box: tuple[float, float, float]) -> tuple[tuple[float, float, 
     )
 
 
-# Outward face cycles for the vertex order returned by _box_vertices.
+    # Ciclos de caras exteriores para el orden devuelto por _box_vertices.
 _BOX_FACETS = (
     (0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
     (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7),
@@ -648,9 +648,9 @@ def _normalise_3d_particles(
     parsed.sort(key=lambda item: item[0])
     if math.prod(box) - sum(volumes) <= tol**3:
         raise TopologyError("matrix volume is not positive")
-    # Placement normally performs this test.  Repeating exact convex SAT here
-    # prevents malformed callers from constructing overlapping topologies and,
-    # unlike an AABB rejection, does not reject valid dense/rotated particles.
+    # La colocación suele realizar esta prueba. Repetir aquí el SAT convexo exacto
+    # impide topologías solapadas de llamadores malformados y, a diferencia de una
+    # prueba AABB, no rechaza partículas densas o rotadas que sí son válidas.
     if len(parsed) > 1:
         from .placement import sat_overlap
 
@@ -811,12 +811,12 @@ def build_topology(
     matrix_profile: str = "single_matrix",
     tolerance: float | None = None,
 ) -> Topology:
-    """Build a deterministic, globally deduplicated topology.
+    """Construye una topología determinista y deduplicada globalmente.
 
-    ``single_matrix`` supports arbitrary simple polygons and closed polyhedra.
-    The dependency-free ``conforming_partition`` implementation is exact for
-    axis-aligned rectangles (2-D) and boxes (3-D); unsupported shapes fail
-    explicitly instead of silently changing profile.
+    ``single_matrix`` admite polígonos simples y poliedros cerrados arbitrarios.
+    ``conforming_partition`` es exacto, sin dependencias, para rectángulos 2D y
+    cajas 3D alineados con los ejes; las formas no admitidas fallan explícitamente
+    en lugar de cambiar silenciosamente de perfil.
     """
 
     if dimension not in (2, 3):

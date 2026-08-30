@@ -1,4 +1,4 @@
-"""Deterministic local rotations used to escape translational plateaus."""
+"""Rotaciones locales deterministas para escapar de mesetas traslacionales."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def _rodrigues(axis: np.ndarray, angle: float) -> np.ndarray:
 def rotate_particle(
     particle: PlacedParticle, axis: np.ndarray | None, angle: float
 ) -> PlacedParticle:
-    """Rigidly rotate about the stored center while preserving volume/shape."""
+    """Rota rígidamente respecto al centro almacenado y conserva volumen y forma."""
 
     if particle.dimension == 2:
         cosine, sine = float(np.cos(angle)), float(np.sin(angle))
@@ -59,9 +59,9 @@ def rotate_particle(
             raise ValueError("3-D rotation requires an axis")
         rotation = _rodrigues(axis, angle)
         orientation_value = rotation @ np.asarray(particle.orientation, dtype=float)
-        # Rodrigues preserves orthogonality analytically.  Only pay for an SVD
-        # when accumulated roundoff becomes measurable; doing it for every
-        # particle at every FIRE step dominates realistic 3-D runs.
+        # Rodrigues conserva analíticamente la ortogonalidad. Solo se calcula
+        # una SVD cuando el redondeo acumulado es medible; hacerlo para cada
+        # partícula en cada paso FIRE dominaría el costo de ejecuciones 3D reales.
         drift = float(
             np.linalg.norm(orientation_value.T @ orientation_value - np.eye(3))
         )
@@ -143,7 +143,7 @@ def deterministic_rotation_search(
     stiffness: float,
     settings: RotationSettings,
 ) -> RotationSearchResult:
-    """Try +/- rotations over global/body axes for high-energy particles."""
+    """Prueba rotaciones positivas y negativas en ejes globales y corporales de partículas energéticas."""
 
     population = list(particles)
     ranked = sorted(

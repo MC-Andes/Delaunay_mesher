@@ -1,4 +1,4 @@
-"""Command-line entry point for the independent external post-processor."""
+"""Punto de entrada de línea de comandos del posprocesador externo."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import numpy as np
 
 try:
     import fcntl
-except ImportError:  # pragma: no cover - campaign hosts are POSIX
+except ImportError:  # pragma: no cover - los servidores de campaña usan POSIX
     fcntl = None
 
 from .boundary_conditions import apply_boundary_conditions
@@ -60,7 +60,7 @@ from .validation import (
 
 
 class ExternalPostprocessError(RuntimeError):
-    """Controlled command failure with a concise user-facing diagnostic."""
+    """Representa un fallo controlado con un diagnóstico breve para el usuario."""
 
 
 def _lengths(config: CampaignConfig) -> tuple[float, ...]:
@@ -110,7 +110,7 @@ def _ensure_output_directory(path: Path, overwrite: bool) -> None:
 
 
 def _clean_known_outputs(directory: Path, *, campaign_case: bool) -> None:
-    """Remove only files owned by this tool from an explicitly overwritten target."""
+    """Elimina solo archivos propios de la herramienta en un destino sobrescrito."""
 
     if campaign_case:
         _assert_owned_case_tree_safe(directory)
@@ -144,7 +144,7 @@ def _clean_known_outputs(directory: Path, *, campaign_case: bool) -> None:
 
 
 def _assert_owned_case_tree_safe(case_dir: Path) -> None:
-    """Reject links and unexplained case-tree entries before any deletion."""
+    """Rechaza enlaces y entradas desconocidas antes de cualquier eliminación."""
 
     if case_dir.is_symlink():
         raise ExternalPostprocessError(
@@ -203,7 +203,7 @@ def _assert_owned_case_tree_safe(case_dir: Path) -> None:
 
 
 def _prepare_owned_case_for_regeneration(case_dir: Path) -> None:
-    """Clean only owned artifacts, then reject any unexplained residue."""
+    """Limpia solo artefactos propios y rechaza cualquier residuo desconocido."""
 
     _assert_owned_case_tree_safe(case_dir)
     if not case_dir.exists():
@@ -298,13 +298,13 @@ def _place(config: CampaignConfig, case: CaseSpec, shapes: Sequence[ConvexPartic
             settings=options,
         )
 
-    # Import the optional backend layer only when selected so existing callers
-    # retain the legacy import and execution path unchanged.
+        # Importa la capa opcional solo al seleccionarla para conservar intacta
+        # la ruta de importación y ejecución heredada de los llamadores existentes.
     from .packing import solve_packing
 
     if backend == "pybullet_sqp_exact":
-        # The production backend owns a single strict namespace.  Do not leak
-        # common placement values or settings belonging to blue_noise_fire.
+        # El backend productivo posee un espacio de configuración estricto. No
+        # mezcla valores comunes ni opciones pertenecientes a blue_noise_fire.
         backend_settings = dict(config.placement["pybullet_sqp_exact"])
     else:
         backend_settings = {
@@ -323,7 +323,7 @@ def _place(config: CampaignConfig, case: CaseSpec, shapes: Sequence[ConvexPartic
 
 
 def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
-    """Fail closed on the production backend's terminal evidence contract."""
+    """Rechaza por defecto si falla el contrato de evidencia final del backend."""
 
     if not isinstance(report, Mapping):
         raise ValidationError(
@@ -481,7 +481,7 @@ def generate_case(
     previews: bool = True,
     write_completion: bool = True,
 ) -> dict[str, Any]:
-    """Generate, validate, export, and read back one deterministic case."""
+    """Genera, valida, exporta y vuelve a leer un caso determinista."""
 
     audit = case_dir / "audit"
     audit.mkdir(parents=True, exist_ok=True)
@@ -763,7 +763,7 @@ def _write_summary(path: Path, rows: Sequence[Mapping[str, object]]) -> None:
 
 
 def _write_manifest(path: Path, value: Mapping[str, object]) -> None:
-    """Atomically replace a regular manifest without following a symlink."""
+    """Reemplaza atómicamente un manifiesto regular sin seguir enlaces simbólicos."""
 
     if path.is_symlink():
         raise ExternalPostprocessError(
@@ -911,7 +911,7 @@ def _load_resumable_rows(
     config: CampaignConfig,
     cases: Mapping[str, CaseSpec],
 ) -> dict[str, dict[str, object]]:
-    """Load only cryptographically and semantically complete case rows."""
+    """Carga solo filas de casos completas en sentido criptográfico y semántico."""
 
     summary = outdir / "campaign_summary.csv"
     if summary.is_symlink():
@@ -993,12 +993,12 @@ def _production_campaign_access(
     outdir: Path,
     selected: Sequence[CaseSpec],
 ) -> dict[str, Any] | None:
-    """Enforce Gate E before a production campaign can touch its output.
+    """Impone la Puerta E antes de que una campaña productiva toque su salida.
 
-    Exactly one explicitly named case may run without an authorization only in
-    a path that does not yet exist.  This narrow exception is the isolated
-    canary path; it cannot resume, overwrite, use ``--limit``, or reach the
-    official campaign directory.
+    Solo un caso nombrado explícitamente puede ejecutarse sin autorización y
+    únicamente en una ruta todavía inexistente. Esta excepción corresponde al
+    canario aislado: no puede reanudar, sobrescribir, usar ``--limit`` ni
+    alcanzar el directorio de la campaña oficial.
     """
 
     backend = str(config.placement.get("backend", "legacy_growth"))
@@ -1205,8 +1205,8 @@ def _generate_campaign_prevalidated(
 
     _preflight_campaign_control_files(outdir)
 
-    # Mandatory feasibility gate: no case directory is created until all
-    # selected size distributions have passed the configured policy.
+    # Puerta de factibilidad obligatoria: no se crea ningún directorio de caso
+    # hasta que todas las distribuciones seleccionadas aprueben la política.
     sampled: dict[str, SampleResult] = {}
     for case in selected:
         sampled[case.case_id] = sample_case(config, case)
@@ -1276,9 +1276,9 @@ def _generate_campaign_prevalidated(
                 f"Se rechaza el directorio de caso simbólico: {case_dir}"
             )
         if case.case_id in protected_rows:
-            # The Gate-E preflight already verified every byte below this case
-            # directory.  Reuse the authorized historical row even if an
-            # interrupted newer summary no longer contains it.
+            # La prevalidación de Puerta E ya verificó cada byte del directorio.
+            # Reutiliza la fila histórica autorizada aunque un resumen nuevo e
+            # interrumpido ya no la contenga.
             rows.append(protected_rows[case.case_id])
             _write_summary(outdir / "campaign_summary.csv", rows)
             continue
@@ -1288,8 +1288,8 @@ def _generate_campaign_prevalidated(
             continue
         if args.overwrite or args.resume:
             _prepare_owned_case_for_regeneration(case_dir)
-        # Recheck the mutable code/venv binding after all skip decisions and
-        # immediately before entering a potentially long solver invocation.
+        # Vuelve a comprobar el vínculo mutable entre código y entorno después
+        # de decidir los saltos y justo antes de invocar un cálculo prolongado.
         validate_runtime_binding()
         try:
             row = generate_case(
@@ -1315,8 +1315,8 @@ def _generate_campaign_prevalidated(
             continue
         if authorized_campaign:
             try:
-                # A case is not accepted until the exact source and live
-                # workers still match the authorization after the solver.
+                # El caso solo se acepta si, después del cálculo, la fuente
+                # exacta y los trabajadores activos aún coinciden con el permiso.
                 validate_runtime_binding()
             except ExternalPostprocessError as exc:
                 failure = {
@@ -1329,8 +1329,8 @@ def _generate_campaign_prevalidated(
                 rows.append(failure)
                 write_json(case_dir / "audit" / "failure_report.json", failure)
                 _write_summary(outdir / "campaign_summary.csv", rows)
-                # Binding drift is an interlock failure, never a recoverable
-                # per-case failure, even under --continue-on-error.
+                # Una variación del vínculo es un fallo de interbloqueo, nunca un
+                # fallo aislado recuperable, ni siquiera con --continue-on-error.
                 raise
             _write_completion_record(
                 case_dir,

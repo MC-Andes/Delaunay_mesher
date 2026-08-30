@@ -1,8 +1,9 @@
-"""Shared contracts and validated settings for packing backends.
+"""Contratos compartidos y configuración validada para motores de empaquetamiento.
 
-The public backend contract intentionally uses the legacy ``PlacementResult``
-and ``PlacementSettings`` types.  Algorithm-specific settings live here so a
-caller can select a backend without changing the topology/export pipeline.
+El contrato público utiliza deliberadamente los tipos históricos
+``PlacementResult`` y ``PlacementSettings``. La configuración propia de cada
+algoritmo reside aquí, de modo que se pueda seleccionar un motor sin cambiar
+el flujo de topología y exportación.
 """
 
 from __future__ import annotations
@@ -268,7 +269,7 @@ class BlueNoiseFireSettings:
 
 @runtime_checkable
 class PackingBackend(Protocol):
-    """Common interface implemented by all internal packing backends."""
+    """Interfaz común implementada por todos los motores de empaquetamiento."""
 
     name: str
 
@@ -283,7 +284,7 @@ class PackingBackend(Protocol):
 
 
 def box_bounds(box: Any, dimension: int) -> tuple[np.ndarray, np.ndarray]:
-    """Normalize accepted box representations without depending on private APIs."""
+    """Normaliza las representaciones válidas de la caja sin usar API privadas."""
 
     if isinstance(box, Mapping):
         names = ("Lx", "Ly", "Lz")[:dimension]

@@ -1,4 +1,4 @@
-"""Exact SAT projection, bounded local reinsertion, and independent acceptance."""
+"""Proyección SAT exacta, reinserción local acotada y aceptación independiente."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def independent_validate_exact(
     tolerance: float,
     clearance: float = 0.0,
 ) -> IndependentValidation:
-    """Rebuild SAT axes from raw vertices and validate every acceptance gate."""
+    """Reconstruye los ejes SAT desde los vértices y valida cada puerta de aceptación."""
 
     outside: list[int] = []
     non_finite: list[int] = []
@@ -116,9 +116,9 @@ def independent_validate_exact(
     maximums = np.asarray(
         [np.max(particle.vertices, axis=0) for particle in particles]
     )
-    # Rebuild a validation-only SAT cache once from raw vertices/facets.  It is
-    # independent of every cache transformed by the solver while avoiding the
-    # previous reconstruction of the same face/edge data for every pair.
+    # Se reconstruye una sola vez una caché SAT exclusiva para validación a
+    # partir de vértices y caras. Es independiente de las cachés transformadas
+    # por el solucionador y evita reconstruir los mismos datos por cada par.
     rebuilt: list[PlacedParticle | None] = []
     invalid = set(non_finite)
     for index, particle in enumerate(particles):
@@ -144,7 +144,7 @@ def independent_validate_exact(
         )
 
     overlap_pairs: list[tuple[int, int]] = []
-    # Enumeration remains intentionally independent of the solver broad phase.
+    # La enumeración permanece deliberadamente separada de la fase amplia.
     for first, second in combinations(range(len(particles)), 2):
         if first in invalid or second in invalid:
             continue
@@ -193,7 +193,7 @@ def independent_validate_exact(
 def validation_from_known_contacts(
     particles: Sequence[PlacedParticle], evaluation: ContactEvaluation
 ) -> IndependentValidation:
-    """Return an explicit invalid result without an unnecessary all-pairs sweep."""
+    """Devuelve un resultado inválido explícito sin recorrer todos los pares."""
 
     if evaluation.contact_count == 0:
         raise ValueError("known-contact validation requires at least one contact")
@@ -326,7 +326,7 @@ def finish_exact(
     clearance: float = 0.0,
     settings: ExactFinishSettings | None = None,
 ) -> ExactFinishResult:
-    """Resolve residual contacts, then require independent SAT acceptance."""
+    """Resuelve contactos residuales y exige después la aceptación SAT independiente."""
 
     options = settings or ExactFinishSettings()
     population: list[PlacedParticle] = []

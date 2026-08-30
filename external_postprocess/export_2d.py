@@ -1,4 +1,4 @@
-"""Exact deterministic writer for the external 2-D text contract."""
+"""Escritor determinista exacto del contrato externo de texto 2D."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from .topology import Topology, coerce_materials, signed_polygon_area
 
 
 class Export2DError(ValueError):
-    """Raised when a topology cannot be written without contract loss."""
+    """Indica que una topología no puede escribirse sin perder el contrato."""
 
 
 @dataclass(frozen=True)
@@ -28,7 +28,7 @@ class Exported2DFiles:
 
 
 def format_real(value: object) -> str:
-    """Locale-independent, round-trip-safe finite float formatting."""
+    """Formatea reales finitos sin depender de la región y permite reconstruirlos."""
 
     try:
         parsed = float(value)  # type: ignore[arg-type]
@@ -68,11 +68,11 @@ def write_2d(
     boundary_conditions: object | None = None,
     materials: object | None = None,
 ) -> Exported2DFiles:
-    """Write ``Input_nodos.txt`` and ``input_elements.txt``.
+    """Escribe ``Input_nodos.txt`` e ``input_elements.txt``.
 
-    A multi-connected ``single_matrix`` element uses node ``0`` solely as a
-    loop separator.  Outer/simple loops must be counter-clockwise and holes
-    clockwise; this is validated before any file is written.
+    Un elemento ``single_matrix`` multiconectado usa el nodo ``0`` únicamente
+    como separador de lazos. Los lazos exteriores o simples deben ser
+    antihorarios y los huecos horarios; esto se valida antes de escribir.
     """
 
     if topology.dimension != 2:

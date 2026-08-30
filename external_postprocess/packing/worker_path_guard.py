@@ -1,10 +1,11 @@
-"""Package-independent output guard for isolated solver workers.
+"""Protección de salida independiente del paquete para procesos aislados.
 
-The PyBullet and Chrono workers intentionally run in dependency-specific
-interpreters and must not import :mod:`external_postprocess` just to protect an
-output path.  Importing the package would also import controller-only config
-types.  This small module can therefore be imported either as a package module
-in tests or directly from the worker script directory in an isolated process.
+Los procesos PyBullet y Chrono se ejecutan deliberadamente en intérpretes con
+dependencias específicas y no deben importar :mod:`external_postprocess` solo
+para proteger una ruta de salida. Importar el paquete también cargaría tipos de
+configuración exclusivos del controlador. Por eso este pequeño módulo puede
+importarse como parte del paquete en pruebas o directamente desde el directorio
+de procesos en una ejecución aislada.
 """
 
 from __future__ import annotations
@@ -13,18 +14,18 @@ from pathlib import Path
 
 
 if __package__:
-    # Package imports use the public exception type expected by callers/tests.
+    # Las importaciones del paquete usan la excepción pública esperada por llamadas y pruebas.
     from external_postprocess.campaign_protection import CampaignProtectionError
-else:  # pragma: no cover - exercised by the isolated worker interpreters
+else:  # pragma: no cover - ejercitado por los intérpretes aislados
     class CampaignProtectionError(ValueError):
-        """Standalone equivalent used without importing the controller package."""
+        """Equivalente autónomo usado sin importar el paquete del controlador."""
 
 
 OFFICIAL_CAMPAIGN_RELATIVE = Path("output/external_campaign_3d_w100")
 
 
 def assert_outside_official_campaign(output_path: str | Path) -> Path:
-    """Resolve a worker output only when it is outside the official campaign."""
+    """Resuelve una salida del proceso solo si está fuera de la campaña oficial."""
 
     repository = Path(__file__).resolve().parents[2]
     official = (repository / OFFICIAL_CAMPAIGN_RELATIVE).resolve(strict=False)

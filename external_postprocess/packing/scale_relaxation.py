@@ -1,10 +1,10 @@
-"""Audited uniform-scale relaxation for a terminal packing pose.
+"""Relajación auditada de escala uniforme para una pose final de empaquetamiento.
 
-The normal packing contract remains rigid and full scale.  This module offers
-one explicit, fail-closed exception: retain every center, orientation,
-identity and facet while uniformly scaling linear geometry and its derived
-measure metadata.  A relaxed result is accepted only when exact contact
-metrics are zero and the independent all-pairs SAT validator succeeds.
+El contrato normal permanece rígido y a escala completa. Este módulo ofrece una
+única excepción explícita y de cierre seguro: conserva cada centro, orientación,
+identidad y cara mientras escala uniformemente la geometría lineal y sus
+metadatos de medida derivados. Un resultado relajado solo se acepta si las
+métricas exactas de contacto son cero y aprueba el validador SAT independiente.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ def _validated_scale(scale: float) -> float:
 def scale_particles_uniformly(
     particles: Sequence[PlacedParticle], scale: float
 ) -> tuple[PlacedParticle, ...]:
-    """Scale each rigid shape about its current center with coherent metadata."""
+    """Escala cada forma rígida respecto a su centro y mantiene metadatos coherentes."""
 
     factor = _validated_scale(scale)
     result: list[PlacedParticle] = []
@@ -81,7 +81,7 @@ def audit_uniform_scale(
     *,
     expected_scale: float,
 ) -> dict[str, Any]:
-    """Audit identities, poses, topology, metadata and one uniform scale."""
+    """Audita identidades, poses, topología, metadatos y una escala uniforme."""
 
     factor = _validated_scale(expected_scale)
     invalid: list[int] = []
@@ -209,7 +209,7 @@ def relax_uniform_scale(
     clearance: float = 0.0,
     scale: float = RELAXED_UNIFORM_SCALE,
 ) -> UniformScaleRelaxationResult:
-    """Apply and independently validate the explicit terminal relaxation."""
+    """Aplica y valida independientemente la relajación final explícita."""
 
     factor = _validated_scale(scale)
     if factor != RELAXED_UNIFORM_SCALE:

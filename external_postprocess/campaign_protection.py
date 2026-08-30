@@ -1,9 +1,8 @@
-"""Read-only integrity inventory for completed campaign cases.
+"""Inventario de integridad de solo lectura para casos de campaña terminados.
 
-The functions in this module are intentionally independent from the campaign
-runner.  They can be used as a precondition around a resume operation without
-giving the inventory code permission to create, remove, or rewrite case
-artifacts.
+Las funciones de este módulo son independientes del ejecutor de campañas. Se
+pueden usar como precondición de una reanudación sin conceder al código del
+inventario permiso para crear, eliminar o reescribir artefactos de los casos.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ OFFICIAL_CAMPAIGN_RELATIVE = Path("output/external_campaign_3d_w100")
 
 
 class CampaignProtectionError(ValueError):
-    """Raised when an inventory request or protected path is unsafe."""
+    """Indica que una solicitud de inventario o una ruta protegida es insegura."""
 
 
 def _strict_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -43,7 +42,7 @@ def assert_outside_official_campaign(
     *,
     repository_root: str | Path | None = None,
 ) -> Path:
-    """Return a resolved research output only when it cannot touch campaign data."""
+    """Resuelve una salida de investigación solo si no puede tocar la campaña."""
 
     repository = (
         Path(__file__).resolve().parents[1]
@@ -200,7 +199,7 @@ def build_campaign_inventory(
     campaign_root: str | Path,
     case_ids: Iterable[str],
 ) -> dict[str, Any]:
-    """Build an in-memory SHA-256 inventory without changing campaign data."""
+    """Construye en memoria un inventario SHA-256 sin alterar la campaña."""
 
     root = _campaign_root(campaign_root)
     exact_ids = _normalise_case_ids(case_ids)
@@ -255,10 +254,10 @@ def create_campaign_inventory(
     case_ids: Iterable[str],
     inventory_path: str | Path,
 ) -> dict[str, Any]:
-    """Create an atomic inventory for exactly ``case_ids``.
+    """Crea atómicamente un inventario para exactamente ``case_ids``.
 
-    The destination must live outside the campaign root, so creating an
-    inventory can never replace the global summary or any campaign artifact.
+    El destino debe estar fuera de la raíz de la campaña; de este modo, crear
+    el inventario nunca puede reemplazar el resumen global ni otro artefacto.
     """
 
     root = _campaign_root(campaign_root)
@@ -397,17 +396,17 @@ def verify_campaign_inventory(
     *,
     verify_summary: bool = True,
 ) -> dict[str, Any]:
-    """Verify that protected cases still match an atomic inventory.
+    """Verifica que los casos protegidos aún coincidan con un inventario atómico.
 
-    Missing, changed, and extra paths are returned as root-relative POSIX paths.
-    Unsafe paths and symlinks raise :class:`CampaignProtectionError`.
-    Other campaign case directories are deliberately outside the protected set
-    and therefore are not reported as extras.
+    Las rutas faltantes, modificadas y adicionales se devuelven como rutas POSIX
+    relativas a la raíz. Las rutas inseguras y los enlaces simbólicos producen
+    :class:`CampaignProtectionError`. Los demás directorios de casos quedan
+    deliberadamente fuera del conjunto protegido y no se informan como extras.
 
-    ``verify_summary=False`` is intended only for a campaign-resume interlock:
-    the global CSV necessarily evolves as new cases finish, while every file
-    below the protected case directories must remain byte-identical.  Inventory
-    creation and Gate-E authorization always use the stricter default.
+    ``verify_summary=False`` se reserva para el interbloqueo de reanudación: el
+    CSV global cambia al terminar casos nuevos, mientras que cada archivo bajo
+    los casos protegidos debe permanecer idéntico byte a byte. La creación del
+    inventario y la autorización de Puerta E usan siempre el modo estricto.
     """
 
     root = _campaign_root(campaign_root)

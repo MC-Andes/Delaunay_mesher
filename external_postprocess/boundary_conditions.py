@@ -1,4 +1,4 @@
-"""Boundary-condition assignment and conflict auditing."""
+"""Asignación de condiciones de contorno y auditoría de conflictos."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from .topology import Topology
 
 
 class BoundaryConditionError(ValueError):
-    """Raised for invalid regions, values, or competing DOF assignments."""
+    """Indica regiones, valores o asignaciones de grados de libertad inválidos."""
 
 
 COMPONENTS = ("x", "y", "z")
@@ -82,7 +82,7 @@ def _components(source: object, dimension: int, label: str) -> dict[int, tuple[f
         item = _get(nested, component, None)
         if item is not None:
             result[axis] = _condition(item, f"{label}.{component}")
-    # Convenient one-component rule form.
+    # Forma abreviada para una regla de un solo componente.
     component = _get(source, "component", None)
     if component is not None:
         if str(component) not in COMPONENTS[:dimension]:
@@ -130,7 +130,7 @@ def _nodes_on_region(topology: Topology, region: str, tolerance: float) -> tuple
 def _tributary_weights(
     topology: Topology, region: str, selected: Sequence[int], tolerance: float
 ) -> dict[int, float]:
-    """Boundary length/area assigned to each selected node."""
+    """Calcula la longitud o el área de contorno asignada a cada nodo seleccionado."""
 
     selected_set = set(selected)
     weights = {node_id: 0.0 for node_id in selected}
@@ -161,13 +161,14 @@ def apply_boundary_conditions(
     box: object | None = None,
     tolerance: float | None = None,
 ) -> BoundaryConditionSet:
-    """Apply defaults and geometric-region rules without hidden constraints.
+    """Aplica valores predeterminados y reglas geométricas sin restricciones ocultas.
 
-    Every DOF is emitted.  Missing defaults are the explicit provisional
-    ``value=0, type=2`` specified by the design plan.  Region rules override
-    defaults, while two distinct region rules targeting the same nodal DOF are
-    rejected.  ``natural_mode='traction'`` converts a uniform boundary traction
-    into nodal resultants using tributary length (2-D) or area (3-D).
+    Se emiten todos los grados de libertad. Si falta un valor predeterminado, se
+    usa explícitamente el provisional ``value=0, type=2``. Las reglas de región
+    prevalecen sobre esos valores y se rechazan dos reglas distintas dirigidas
+    al mismo grado de libertad nodal. ``natural_mode='traction'`` convierte una
+    tracción uniforme de contorno en resultantes nodales mediante la longitud
+    tributaria en 2D o el área tributaria en 3D.
     """
 
     if not isinstance(topology, Topology):

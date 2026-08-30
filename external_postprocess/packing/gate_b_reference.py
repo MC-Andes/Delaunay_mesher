@@ -1,8 +1,8 @@
-"""Isolated six-case runner for packing-validation Gate B.
+"""Ejecutor aislado de los seis casos de la puerta B de validación.
 
-This module only accepts the six cases declared by Gate B.  It writes below an
-explicit research directory and has no code path to ``generate-campaign`` or
-``--resume``.
+Este módulo solo acepta los seis casos declarados por la puerta B. Escribe en
+un directorio de investigación explícito y no contiene ninguna ruta hacia
+``generate-campaign`` ni ``--resume``.
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ def run_gate_b_case(
     pybullet_settings: PyBulletReferenceSettings | None = None,
     sqp_settings: SqpFinishSettings | None = None,
 ) -> dict[str, Any]:
-    """Run PyBullet → SQP → exact → full validation for one Gate-B case."""
+    """Ejecuta PyBullet, SQP, acabado exacto y validación total para un caso de puerta B."""
 
     return _run_isolated_case(
         config_path,
@@ -91,11 +91,12 @@ def _run_isolated_case(
     pybullet_settings: PyBulletReferenceSettings | None = None,
     sqp_settings: SqpFinishSettings | None = None,
 ) -> dict[str, Any]:
-    """Shared core for isolated, explicitly whitelisted validation runners.
+    """Núcleo común para ejecutores aislados con lista blanca explícita.
 
-    This private helper deliberately requires its caller to provide a closed
-    case list.  The public Gate-B entry point above retains its original
-    six-case contract; no campaign or resume functionality is introduced.
+    Este auxiliar privado exige deliberadamente que el llamador proporcione
+    una lista cerrada de casos. El punto de entrada público de la puerta B
+    conserva su contrato original de seis casos; no se incorpora ninguna
+    función de campaña ni de reanudación.
     """
 
     requested_case = str(case_id)

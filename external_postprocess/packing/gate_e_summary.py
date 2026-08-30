@@ -1,9 +1,9 @@
-"""Fail-closed auditor for the isolated Gate-E production canaries.
+"""Auditor con cierre seguro para los canarios de producción aislados de puerta E.
 
-This module only reads evidence produced by :mod:`packing_benchmark`.  It does
-not execute a packing case and its summary never authorizes the 72-case
-campaign.  A successful result means only that the exact canary whitelist is
-complete, valid, within budget, and reproducible where requested.
+Este módulo solo lee evidencias producidas por :mod:`packing_benchmark`. No
+ejecuta casos de empaquetamiento y su resumen nunca autoriza la campaña de 72
+casos. Un resultado correcto solo indica que la lista blanca exacta de canarios
+está completa, es válida, cumple el presupuesto y es reproducible donde se exige.
 """
 
 from __future__ import annotations
@@ -487,8 +487,8 @@ def _validate_backend_environment(
         launcher = Path(configured)
         if not launcher.is_file() or not os.access(launcher, os.X_OK):
             raise ValueError(f"configured {name} is not an executable file")
-        # Deliberately do not resolve the launcher.  Venv launchers commonly
-        # point at a base interpreter, and dereferencing them loses the venv.
+    # El lanzador no se resuelve deliberadamente. Los lanzadores de entornos
+    # virtuales suelen apuntar a un intérprete base y resolverlos pierde el entorno.
         effective_paths[name] = configured
     for name, relative in WORKER_SCRIPT_PATHS.items():
         expected = repository / relative
@@ -1180,7 +1180,7 @@ def probe_production_worker_environments(
     repository_root: str | Path,
     config_path: str | Path,
 ) -> dict[str, Any]:
-    """Read-only live probe of the two configured dependency islands."""
+    """Sondeo activo de solo lectura de los dos entornos de dependencias configurados."""
 
     repository = Path(repository_root).resolve(strict=True)
     config_file = Path(config_path)
@@ -1266,12 +1266,13 @@ def audit_gate_e_evidence(
     *,
     persist: bool = True,
 ) -> dict[str, Any]:
-    """Re-audit the exact production-canary evidence.
+    """Vuelve a auditar las evidencias exactas de los canarios de producción.
 
-    ``persist=False`` is the read-only mode used by later authorization
-    interlocks: it reopens every source artifact without changing the accepted
-    summary's bytes or timestamp.  The CLI and direct callers retain durable
-    summaries by default.
+    ``persist=False`` es el modo de solo lectura usado por los enclavamientos
+    posteriores de autorización: reabre cada artefacto de origen sin cambiar
+    los bytes ni la marca de tiempo del resumen aceptado. La interfaz de línea
+    de comandos y las llamadas directas conservan resúmenes persistentes de
+    forma predeterminada.
     """
 
     if not isinstance(persist, bool):

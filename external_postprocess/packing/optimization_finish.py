@@ -1,10 +1,10 @@
-"""Sequential convex polishing for residual rigid-polyhedron contacts.
+"""Pulido convexo secuencial de contactos residuales entre poliedros rígidos.
 
-The implementation is deliberately solver neutral.  The controller assembles
-only numeric COO arrays and can either import an optional QP solver lazily or
-send the arrays to an isolated Python interpreter.  No campaign backend is
-registered here: this module is an experimental postprocessor whose result is
-accepted only after the repository's independent SAT validation.
+La implementación es independiente del solucionador. El controlador ensambla
+solo arreglos COO numéricos y puede importar de manera diferida un solucionador
+QP opcional o enviar los arreglos a un intérprete de Python aislado. Aquí no se
+registra ningún motor de campaña: este módulo es un posprocesador experimental
+cuyo resultado solo se acepta después de la validación SAT independiente.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def _integer(value: Any, name: str, minimum: int) -> int:
 
 @dataclass(frozen=True)
 class SqpFinishSettings:
-    """Numerical controls for the optional rigid-contact SQP polisher."""
+    """Controles numéricos del pulidor SQP opcional de contactos rígidos."""
 
     max_iterations: int = 60
     max_line_search_steps: int = 14
@@ -67,18 +67,18 @@ class SqpFinishSettings:
     separation_margin_tolerances: float = 1.0e4
     translation_weight: float = 1.0
     rotation_weight: float = 1.0
-    # Objective terms are normalized by the median particle diameter.  These
-    # values still make a millimetric slack orders of magnitude costlier than
-    # the tiny rigid increments at Gate A, without ruining ADMM scaling.
+    # Los términos objetivo se normalizan con la mediana del diámetro. Estos
+    # valores hacen que una holgura milimétrica sea mucho más costosa que los
+    # pequeños incrementos rígidos de puerta A, sin deteriorar la escala ADMM.
     slack_l1_weight: float = 10.0
     slack_l2_weight: float = 1.0
     regression_tolerance: float = 0.02
     required_relative_improvement: float = 1.0e-7
     solver_max_iterations: int = 50_000
-    # The nonlinear SAT line search and terminal exact validation remain the
-    # geometric authorities.  Requiring the auxiliary QP to 1e-9 caused OSQP
-    # to exhaust 50k iterations on Gate B despite a residual two orders below
-    # the 1e-5 separation margin, so use a still-conservative search tolerance.
+    # La búsqueda lineal SAT no lineal y la validación exacta final conservan la
+    # autoridad geométrica. Exigir 1e-9 al QP auxiliar agotaba 50 000 iteraciones
+    # de OSQP en puerta B pese a un residuo dos órdenes menor que el margen de
+    # separación 1e-5; se usa por ello una tolerancia todavía conservadora.
     solver_absolute_tolerance: float = 1.0e-7
     solver_relative_tolerance: float = 1.0e-7
     solver_timeout_seconds: float = 120.0
@@ -135,11 +135,11 @@ class SqpFinishSettings:
 
 @dataclass(frozen=True, eq=False)
 class ContactQpProblem:
-    """Sparse convex QP represented without importing SciPy.
+    """Problema QP convexo disperso representado sin importar SciPy.
 
-    The mathematical form is ``min 0.5*x'Px + q'x`` subject to
-    ``lower <= A*x <= upper``.  ``P`` is diagonal and ``A`` is stored in COO
-    form so an isolated worker can convert it to the solver's preferred CSC.
+    La forma matemática es ``min 0.5*x'Px + q'x``, sujeta a
+    ``lower <= A*x <= upper``. ``P`` es diagonal y ``A`` se almacena en formato
+    COO para que un proceso aislado la convierta al CSC del solucionador.
     """
 
     quadratic_diagonal: np.ndarray
@@ -255,7 +255,7 @@ class SqpFinishResult:
 
 @dataclass(frozen=True, eq=False)
 class GuardConstraint:
-    """A cutting plane discovered when a rejected trial creates a contact."""
+    """Plano de corte descubierto cuando un intento rechazado crea un contacto."""
 
     first: int
     second: int | None
@@ -377,7 +377,7 @@ def _linearize_guard(
         point_first, support_inward = _support_centroid(
             first, normal, maximum=False, tolerance=tolerance
         )
-        # For normal=-e, min(v·normal)=-max(v_e).
+        # Para normal=-e, min(v·normal)=-max(v_e).
         signed_gap = support_inward - (-(float(upper[coordinate]) - clearance))
     else:
         raise ValueError(f"unsupported wall guard kind: {guard.kind}")
@@ -396,7 +396,7 @@ def assemble_contact_qp(
     lower: np.ndarray | None = None,
     upper: np.ndarray | None = None,
 ) -> ContactQpProblem:
-    """Linearize all current particle/wall contacts into one sparse QP."""
+    """Linealiza todos los contactos actuales entre partículas y paredes en un QP disperso."""
 
     options = settings or SqpFinishSettings()
     if not particles or any(particle.dimension != 3 for particle in particles):
@@ -447,7 +447,7 @@ def assemble_contact_qp(
     lower: list[float] = []
     upper: list[float] = []
 
-    # Contact inequalities: J*increment + slack >= penetration + margin.
+    # Desigualdades de contacto: J*incremento + holgura >= penetración + margen.
     constraint_index = 0
     for contact in contacts:
         row = len(lower)
@@ -471,10 +471,10 @@ def assemble_contact_qp(
         upper.append(np.inf)
         constraint_index += 1
 
-    # Cutting planes for contacts observed only in rejected nonlinear trials.
-    # Their right-hand side uses the current signed support gap, so a separated
-    # neighbour can move as part of the global correction without becoming a
-    # new overlap.
+    # Planos de corte para contactos observados solo en intentos no lineales
+    # rechazados. Su lado derecho usa la separación de soporte actual con signo,
+    # para que un vecino separado pueda moverse en la corrección global sin
+    # convertirse en una nueva superposición.
     for guard in active_guards:
         row = len(lower)
         point_first, point_second, right_hand_side = _linearize_guard(
@@ -503,15 +503,15 @@ def assemble_contact_qp(
         upper.append(np.inf)
         constraint_index += 1
 
-    # Slacks are non-negative.  They make every convex subproblem feasible but
-    # are never an acceptance criterion for the geometric result.
+    # Las holguras no son negativas. Hacen factible cada subproblema convexo,
+    # pero nunca constituyen un criterio de aceptación del resultado geométrico.
     for slack_index in range(slack_count):
         row = len(lower)
         _append_coefficient(rows, columns, values, row, rigid_dofs + slack_index, 1.0)
         lower.append(0.0)
         upper.append(np.inf)
 
-    # Deterministic component-wise trust region for rigid increments.
+    # Región de confianza determinista por componentes para incrementos rígidos.
     for particle_index, diameter in enumerate(diameters):
         base = 6 * particle_index
         translation_limit = options.max_translation_fraction * diameter * trust
@@ -553,7 +553,7 @@ def _constraint_violation(problem: ContactQpProblem, vector: np.ndarray) -> floa
 
 
 def _acceptable_qp_status(status: str, violation: float, allowed: float) -> bool:
-    """Accept a primal-feasible search direction even if ADMM hit its cap."""
+    """Acepta una dirección primal factible aunque ADMM alcance su límite."""
 
     normalized = str(status).strip().lower()
     return bool(
@@ -569,7 +569,7 @@ def solve_contact_qp_osqp(
     *,
     settings: SqpFinishSettings | None = None,
 ) -> QpSolution:
-    """Solve one assembled QP via optional lazy OSQP/SciPy imports."""
+    """Resuelve un QP ensamblado mediante importaciones diferidas de OSQP/SciPy."""
 
     options = settings or SqpFinishSettings()
     try:
@@ -598,7 +598,7 @@ def solve_contact_qp_osqp(
     }
     try:
         solver.setup(**setup)
-    except TypeError:  # OSQP < 1.0 compatibility for reproducible older workers.
+    except TypeError:  # Compatibilidad con OSQP < 1.0 en procesos antiguos reproducibles.
         setup["polish"] = setup.pop("polishing")
         setup["warm_start"] = setup.pop("warm_starting")
         solver.setup(**setup)
@@ -608,11 +608,11 @@ def solve_contact_qp_osqp(
     finite = raw is not None and raw.shape == (problem.variable_count,) and np.all(np.isfinite(raw))
     vector = raw if finite else np.zeros(problem.variable_count, dtype=float)
     violation = _constraint_violation(problem, vector)
-    # This QP produces only a candidate direction.  Keep its primal residual
-    # below one quarter of the requested separation margin; the nonlinear SAT
-    # line search then decides whether any fraction is geometrically usable.
-    # Gate B repeatedly reached 1.1e-6--2.1e-6 at the ADMM cap with a 1e-5
-    # margin, so a fixed 10*eps threshold discarded safe descent directions.
+    # Este QP solo produce una dirección candidata. Su residuo primal se mantiene
+    # por debajo de un cuarto del margen de separación solicitado; después, la
+    # búsqueda lineal SAT no lineal decide qué fracción es geométricamente útil.
+    # En puerta B se alcanzó repetidamente 1.1e-6--2.1e-6 en el límite ADMM con
+    # margen 1e-5, por lo que un umbral fijo 10*eps descartaba descensos seguros.
     allowed_violation = max(
         10.0 * options.solver_absolute_tolerance,
         0.25 * problem.separation_margin,
@@ -669,7 +669,7 @@ def _save_problem(path: Path, problem: ContactQpProblem) -> None:
 
 
 def load_contact_qp(path: str | Path) -> ContactQpProblem:
-    """Load the numeric interchange format used by the isolated worker."""
+    """Carga el formato numérico de intercambio usado por el proceso aislado."""
 
     with np.load(path) as payload:
         return ContactQpProblem(
@@ -695,7 +695,7 @@ def solve_contact_qp_isolated(
     *,
     settings: SqpFinishSettings | None = None,
 ) -> QpSolution:
-    """Solve one QP in a separate interpreter using only NPZ/JSON exchange."""
+    """Resuelve un QP en otro intérprete mediante intercambio exclusivo NPZ/JSON."""
 
     options = settings or SqpFinishSettings()
     executable = Path(worker_python)
@@ -756,7 +756,7 @@ def apply_rigid_increment(
     *,
     step_fraction: float = 1.0,
 ) -> tuple[PlacedParticle, ...]:
-    """Apply one exponential-coordinate rigid step without changing shapes."""
+    """Aplica un paso rígido en coordenadas exponenciales sin cambiar las formas."""
 
     vector = np.asarray(rigid_vector, dtype=float)
     if vector.shape != (6 * len(particles),) or not np.all(np.isfinite(vector)):
@@ -818,7 +818,7 @@ def finish_sqp(
     settings: SqpFinishSettings | None = None,
     worker_python: str | Path | None = None,
 ) -> SqpFinishResult:
-    """Polish residual contacts and accept only an independently valid state."""
+    """Pule los contactos residuales y solo acepta un estado válido de forma independiente."""
 
     options = settings or SqpFinishSettings()
     population = tuple(particles)
@@ -938,21 +938,21 @@ def finish_sqp(
             if accepted_fraction >= 0.5:
                 trust_scale = min(1.0, trust_scale * options.trust_growth)
             elif accepted_fraction <= options.trust_shrink_step_fraction:
-                # Repeatedly accepting only a tiny backtracking fraction means
-                # the convex step is outside its useful linearization radius.
-                # Shrink the next QP itself instead of continuing to apply an
-                # ever smaller fraction of an over-large direction.
+                # Aceptar repetidamente una fracción mínima de retroceso indica
+                # que el paso convexo excede su radio útil de linealización. Se
+                # reduce el próximo QP en vez de aplicar fracciones cada vez
+                # menores de una dirección excesiva.
                 trust_scale = max(
                     options.minimum_trust_scale,
                     trust_scale * options.trust_shrink,
                 )
         else:
             if new_guards > 0:
-                # A rejected nonlinear trial can reveal contacts absent from
-                # the current convex model.  Adding their cutting planes is a
-                # material model update, not evidence that the enriched model
-                # has stalled.  Re-solve it at the same trust radius before
-                # counting or shrinking an actual no-progress iteration.
+                # Un intento no lineal rechazado puede revelar contactos ausentes
+                # del modelo convexo actual. Añadir sus planos de corte actualiza
+                # sustancialmente el modelo y no prueba que esté estancado. Se
+                # vuelve a resolver con el mismo radio de confianza antes de
+                # contar o reducir una iteración realmente sin progreso.
                 stalled = 0
             else:
                 stalled += 1

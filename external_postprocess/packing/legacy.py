@@ -1,4 +1,4 @@
-"""Compatibility adapter for the existing growth/projection placement path."""
+"""Adaptador compatible con el flujo existente de colocación por crecimiento y proyección."""
 
 from __future__ import annotations
 

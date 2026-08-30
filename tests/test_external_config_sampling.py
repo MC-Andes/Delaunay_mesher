@@ -214,7 +214,7 @@ def test_bounded_measure_sampling_is_exact_reproducible_and_seeded():
 def test_stratified_elongated_selection_meets_global_and_per_bin_quotas():
     strata = ["large"] * 10 + ["middle"] * 10 + ["small"] * 5
     selected = stratified_elongated_indices(strata, 0.30, seed=99)
-    assert len(selected) == 8  # nearest integer to 7.5
+    assert len(selected) == 8  # Entero más cercano a 7.5.
     by_stratum = {
         name: sum(index in selected for index, value in enumerate(strata) if value == name)
         for name in {"large", "middle", "small"}

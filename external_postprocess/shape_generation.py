@@ -1,8 +1,8 @@
-"""Deterministic generation and measurement of convex aggregate particles.
+"""Generación y medición deterministas de partículas convexas de agregado.
 
-The module deliberately depends only on NumPy.  Shapes are stored as local,
-centred coordinates; :mod:`external_postprocess.placement` is responsible for
-the final rigid transform into the specimen.
+El módulo depende únicamente de NumPy. Las formas se almacenan como coordenadas
+locales centradas; :mod:`external_postprocess.placement` aplica la transformación
+rígida final para ubicarlas dentro de la probeta.
 """
 
 from __future__ import annotations
@@ -18,15 +18,15 @@ _EPS = 64.0 * np.finfo(float).eps
 
 
 class ShapeGenerationError(RuntimeError):
-    """Raised when the requested geometric constraints cannot be satisfied."""
+    """Indica que no se pueden satisfacer las restricciones geométricas."""
 
 
 @dataclass(frozen=True, eq=False)
 class ConvexParticle:
-    """A convex polygon or polyhedron in local coordinates.
+    """Polígono o poliedro convexo expresado en coordenadas locales.
 
-    ``facets`` is empty for a 2-D polygon.  In 3-D each tuple contains the
-    outward-oriented vertex indices of one planar face.
+    ``facets`` está vacío para polígonos 2D. En 3D, cada tupla contiene los
+    índices de vértices de una cara plana orientada hacia el exterior.
     """
 
     particle_id: Any
@@ -68,7 +68,7 @@ class ConvexParticle:
         return float(self.diameter)
 
     def with_vertices(self, vertices: np.ndarray) -> "ConvexParticle":
-        """Return a copy with geometric diagnostics recomputed."""
+        """Devuelve una copia con los diagnósticos geométricos recalculados."""
 
         vertices = np.asarray(vertices, dtype=float)
         measure = polygon_area(vertices) if self.dimension == 2 else polyhedron_volume(vertices, self.facets)
@@ -81,7 +81,7 @@ class ConvexParticle:
 
 
 def polygon_signed_area(vertices: np.ndarray) -> float:
-    """Return the signed shoelace area of a polygon."""
+    """Devuelve el área con signo de un polígono mediante la fórmula del cordón."""
 
     points = np.asarray(vertices, dtype=float)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 3:
@@ -93,13 +93,13 @@ def polygon_signed_area(vertices: np.ndarray) -> float:
 
 
 def polygon_area(vertices: np.ndarray) -> float:
-    """Return the unsigned polygon area."""
+    """Devuelve el área sin signo de un polígono."""
 
     return abs(polygon_signed_area(vertices))
 
 
 def polygon_centroid(vertices: np.ndarray) -> np.ndarray:
-    """Return the area centroid of a non-degenerate polygon."""
+    """Devuelve el centroide de área de un polígono no degenerado."""
 
     points = np.asarray(vertices, dtype=float)
     cross = points[:, 0] * np.roll(points[:, 1], -1) - np.roll(points[:, 0], -1) * points[:, 1]
@@ -113,10 +113,10 @@ def polygon_centroid(vertices: np.ndarray) -> np.ndarray:
 def polyhedron_signed_volume(
     vertices: np.ndarray, facets: Sequence[Sequence[int]]
 ) -> float:
-    """Return signed volume from an outward-oriented closed surface.
+    """Devuelve el volumen con signo de una superficie cerrada orientada.
 
-    Faces may be triangles or planar convex polygons.  A fan triangulation is
-    used for the latter.
+    Las caras pueden ser triángulos o polígonos convexos planos; para estos
+    últimos se usa una triangulación en abanico.
     """
 
     points = np.asarray(vertices, dtype=float)
@@ -138,17 +138,17 @@ def polyhedron_signed_volume(
 
 
 def polyhedron_volume(vertices: np.ndarray, facets: Sequence[Sequence[int]]) -> float:
-    """Return unsigned volume of a closed convex polyhedron."""
+    """Devuelve el volumen sin signo de un poliedro convexo cerrado."""
 
     return abs(polyhedron_signed_volume(vertices, facets))
 
 
 def measure_aspect_ratio(vertices: np.ndarray) -> float:
-    """Measure ``L/D`` from the principal extents of the vertex cloud.
+    """Mide ``L/D`` a partir de las extensiones principales de los vértices.
 
-    This definition is deterministic and rotation invariant.  Generation
-    whitens its base template before applying the requested aspect ratio, so a
-    requested elongated ratio is reproduced to floating-point precision.
+    La definición es determinista e invariante ante rotaciones. La generación
+    blanquea la plantilla base antes de aplicar la relación de aspecto solicitada,
+    de modo que reproduce la elongación con precisión de punto flotante.
     """
 
     points = np.asarray(vertices, dtype=float)
@@ -163,12 +163,12 @@ def measure_aspect_ratio(vertices: np.ndarray) -> float:
     return float(np.sqrt(eigenvalues[-1] / eigenvalues[0]))
 
 
-# Public name requested by the design document.
+# Nombre público conservado por compatibilidad con el contrato de diseño.
 aspect_ratio = measure_aspect_ratio
 
 
 def equivalent_diameter(measure: float, dimension: int) -> float:
-    """Return circle/sphere equivalent diameter for an area or volume."""
+    """Devuelve el diámetro equivalente circular o esférico de un área o volumen."""
 
     if not np.isfinite(measure) or measure <= 0.0:
         raise ValueError("measure must be finite and positive")
@@ -192,7 +192,7 @@ def _field(sample: Any, names: Sequence[str], default: Any = None) -> Any:
 
 
 def _convex_hull_2d(points: np.ndarray) -> np.ndarray:
-    """Andrew monotone chain hull with CCW output and no collinear vertices."""
+    """Calcula la envolvente de Andrew en sentido antihorario y sin colineales."""
 
     unique = np.unique(np.asarray(points, dtype=float), axis=0)
     if len(unique) < 3:
@@ -226,7 +226,7 @@ def _rotation_2d(angle: float) -> np.ndarray:
 
 
 def _rotation_3d(rng: np.random.Generator) -> np.ndarray:
-    """Return a proper random orthogonal matrix."""
+    """Devuelve una matriz ortogonal aleatoria propia."""
 
     quaternion = rng.normal(size=4)
     quaternion /= np.linalg.norm(quaternion)
@@ -261,7 +261,7 @@ def _scale_to_measure(
         raise ShapeGenerationError("generated a degenerate shape")
     factor = (target_measure / current) ** (1.0 / dimension)
     scaled = vertices * factor
-    # One correction removes practically all accumulated power/root error.
+    # Una corrección elimina prácticamente todo el error acumulado de potencia y raíz.
     actual = polygon_area(scaled) if dimension == 2 else polyhedron_volume(scaled, facets)
     scaled *= (target_measure / actual) ** (1.0 / dimension)
     actual = polygon_area(scaled) if dimension == 2 else polyhedron_volume(scaled, facets)
@@ -340,11 +340,11 @@ def _generate_polygon(
 def _convex_hull_3d(
     points: np.ndarray,
 ) -> tuple[np.ndarray, tuple[tuple[int, int, int], ...]]:
-    """Brute-force triangular hull for a small generic 3-D point cloud.
+    """Obtiene por fuerza bruta la envolvente triangular de pocos puntos 3D.
 
-    A triple is a hull face exactly when every other point lies in one closed
-    half-space of its plane.  Generated clouds contain only 10--14 points, so
-    this dependency-free O(n^4) method is both simple and inexpensive.
+    Una terna forma una cara exactamente cuando los demás puntos están en un
+    mismo semiespacio cerrado de su plano. Las nubes generadas tienen solo entre
+    10 y 14 puntos, por lo que el método O(n^4) es sencillo y económico.
     """
 
     cloud = np.asarray(points, dtype=float)
@@ -365,7 +365,7 @@ def _convex_hull_3d(
                 distances = (cloud - cloud[first]) @ normal
                 if not (np.all(distances <= plane_tolerance) or np.all(distances >= -plane_tolerance)):
                     continue
-                # Point away from an interior point so signed volume is positive.
+                # Orienta en sentido opuesto al interior para obtener volumen positivo.
                 if float(np.dot(normal, centroid - cloud[first])) > 0.0:
                     faces.append((first, third, second))
                 else:
@@ -389,10 +389,10 @@ def _convex_hull_3d(
 def _generate_polyhedron(
     rng: np.random.Generator, ratio: float, point_count: int, radial_jitter: float
 ) -> tuple[np.ndarray, tuple[tuple[int, ...], ...]]:
-    # Random spherical directions/radii make a genuinely irregular convex
-    # polyhedron.  Whitening removes its accidental base
-    # anisotropy; the following determinant-one affine transform then imposes
-    # the requested L/D without compromising convexity or face planarity.
+    # Direcciones y radios esféricos aleatorios crean un poliedro convexo
+    # irregular. El blanqueo elimina su anisotropía base accidental; después,
+    # una transformación afín de determinante unitario impone la relación L/D
+    # sin comprometer la convexidad ni la planitud de las caras.
     directions = rng.normal(size=(point_count, 3))
     directions /= np.linalg.norm(directions, axis=1)[:, None]
     radii = rng.uniform(1.0 - radial_jitter, 1.0 + radial_jitter, size=point_count)
@@ -400,7 +400,7 @@ def _generate_polyhedron(
     whitened = _whiten(template)
     middle = float(rng.uniform(1.0, ratio))
     singular_values = np.array([ratio, middle, 1.0], dtype=float)
-    singular_values /= np.cbrt(np.prod(singular_values))  # determinant one
+    singular_values /= np.cbrt(np.prod(singular_values))  # Determinante unitario.
     deformation = np.diag(singular_values)
     vertices = whitened @ deformation @ _rotation_3d(rng).T
     signed_volume = polyhedron_signed_volume(vertices, facets)
@@ -415,11 +415,11 @@ def _generate_prismatic_polyhedron(
     face_count: int,
     radial_jitter: float,
 ) -> tuple[np.ndarray, tuple[tuple[int, ...], ...]]:
-    """Generate a convex irregular prism with an exact face count.
+    """Genera un prisma convexo irregular con un número exacto de caras.
 
-    An ``n``-gonal prism has exactly ``n + 2`` faces.  Using prisms therefore
-    permits every requested count from five upward, including odd counts,
-    while retaining planar polygonal faces and a closed convex surface.
+    Un prisma de base ``n``-gonal tiene exactamente ``n + 2`` caras. Por ello
+    admite cualquier conteo solicitado desde cinco, incluidos los impares, y
+    conserva caras poligonales planas y una superficie convexa cerrada.
     """
 
     if face_count < 5:
@@ -478,11 +478,11 @@ def generate_shape(
     min_face_area: float = 0.0,
     max_regeneration_attempts: int = 64,
 ) -> ConvexParticle:
-    """Generate one convex particle from a mapping or sample dataclass.
+    """Genera una partícula convexa desde un mapeo o una muestra estructurada.
 
-    Accepted sample aliases include ``diameter_mm`` for ``diameter`` and
-    ``measure`` for ``target_measure``.  Supplying an integer as ``rng`` is
-    equivalent to ``numpy.random.default_rng(seed)``.
+    Se aceptan ``diameter_mm`` como alias de ``diameter`` y ``measure`` como
+    alias de ``target_measure``. Proporcionar un entero en ``rng`` equivale a
+    ``numpy.random.default_rng(seed)``.
     """
 
     if dimension not in (2, 3):
@@ -607,7 +607,7 @@ def generate_shapes(
     rng: np.random.Generator | int | None = None,
     **settings: Any,
 ) -> tuple[ConvexParticle, ...]:
-    """Generate particles in input order using one deterministic RNG stream."""
+    """Genera partículas en el orden de entrada con un único flujo determinista."""
 
     generator = rng if isinstance(rng, np.random.Generator) else np.random.default_rng(rng)
     return tuple(generate_shape(sample, dimension, generator, **settings) for sample in samples)
@@ -619,11 +619,11 @@ def section_particle(
     *,
     tolerance: float = 1.0e-9,
 ) -> ConvexParticle | None:
-    """Intersect one convex polyhedron with the horizontal plane ``Z=z``.
+    """Interseca un poliedro convexo con el plano horizontal ``Z=z``.
 
-    The intersection of a convex polyhedron and a plane is a convex polygon.
-    Edge/plane intersections are deduplicated before a deterministic 2-D hull
-    is built.  A non-intersecting or merely tangent particle returns ``None``.
+    La intersección es un polígono convexo. Los cruces arista-plano se deduplican
+    antes de construir una envolvente 2D determinista. Si la partícula no corta
+    el plano o solo es tangente, se devuelve ``None``.
     """
 
     vertices = np.asarray(getattr(particle, "vertices"), dtype=float)
@@ -686,7 +686,7 @@ def section_particles(
     *,
     tolerance: float = 1.0e-9,
 ) -> tuple[ConvexParticle, ...]:
-    """Return all non-degenerate particle sections in particle-ID order."""
+    """Devuelve las secciones no degeneradas ordenadas por identificador."""
 
     result = [section_particle(particle, z, tolerance=tolerance) for particle in particles]
     return tuple(item for item in result if item is not None)

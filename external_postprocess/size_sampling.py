@@ -1,4 +1,4 @@
-"""Reproducible bounded size sampling for the external campaign."""
+"""Muestreo reproducible y acotado de tamaños para la campaña externa."""
 
 from __future__ import annotations
 
@@ -12,19 +12,19 @@ from .config import CampaignConfig, SamplingPolicy, SizeBin
 
 
 class SizeSamplingError(ValueError):
-    """Base error raised by the size sampler."""
+    """Error base del muestreador de tamaños."""
 
 
 class DiscreteFeasibilityError(SizeSamplingError):
-    """Raised when exact discrete reproduction of a target is impossible."""
+    """Indica que la reproducción discreta exacta del objetivo es imposible."""
 
 
 class SamplingToleranceError(SizeSamplingError):
-    """Raised when the best discrete solution exceeds its authorized error."""
+    """Indica que la mejor solución discreta supera el error autorizado."""
 
 
 class StereologicalSectionError(SizeSamplingError):
-    """Raised when a stereological section is requested without 3D geometry."""
+    """Indica que se pidió una sección estereológica sin geometría 3D."""
 
 
 @dataclass(frozen=True)
@@ -136,7 +136,7 @@ def feasible_count_interval(
     maximum_diameter: float,
     dimension: int,
 ) -> CountInterval:
-    """Return the inclusive integer count interval for exact reproduction."""
+    """Devuelve el intervalo entero inclusivo para una reproducción exacta."""
 
     target = _positive_float(target_measure, "target_measure")
     minimum = _positive_float(minimum_diameter, "minimum_diameter")
@@ -155,7 +155,7 @@ def feasible_count_interval(
 def expected_uniform_diameter_measure(
     minimum_diameter: float, maximum_diameter: float, dimension: int
 ) -> float:
-    """Expected particle measure when diameter is uniformly distributed."""
+    """Calcula la medida esperada si el diámetro tiene distribución uniforme."""
 
     minimum = _positive_float(minimum_diameter, "minimum_diameter")
     maximum = _positive_float(maximum_diameter, "maximum_diameter")
@@ -201,7 +201,7 @@ def best_discrete_choice(
     maximum_diameter: float,
     dimension: int,
 ) -> DiscreteChoice:
-    """Find the closest measure attainable by zero or more bounded particles."""
+    """Busca la medida más cercana alcanzable con partículas acotadas."""
 
     target = _positive_float(target_measure, "target_measure")
     minimum = _positive_float(minimum_diameter, "minimum_diameter")
@@ -253,11 +253,11 @@ def sample_bounded_measures(
     dimension: int,
     seed: int,
 ) -> tuple[float, ...]:
-    """Sample bounded measures whose sum reproduces ``target_measure``.
+    """Muestrea medidas acotadas cuya suma reproduce ``target_measure``.
 
-    The residual capacity is allocated across the complete vector using random
-    positive weights and capped water filling.  No particle is used as a
-    special last-residual bucket.
+    La capacidad residual se reparte por todo el vector mediante pesos positivos
+    aleatorios y llenado de agua limitado. Ninguna partícula se usa como depósito
+    especial para el último residuo.
     """
 
     if isinstance(count, bool) or not isinstance(count, int) or count < 0:
@@ -312,8 +312,8 @@ def sample_bounded_measures(
                 capacities[index] -= addition
             remaining = 0.0
             break
-        # Allocate every saturated coordinate in this pass, then redraw the
-        # weights for the smaller residual problem.
+        # Asigna en esta pasada toda coordenada saturada y vuelve a sortear pesos
+        # para el problema residual más pequeño.
         for index in capped:
             values[index] += capacities[index]
             remaining -= capacities[index]
@@ -356,7 +356,7 @@ def sample_exact_bin(
 def stratified_elongated_indices(
     strata: Sequence[Hashable], fraction: float, seed: int
 ) -> frozenset[int]:
-    """Select the nearest feasible global count, apportioned across strata."""
+    """Selecciona el conteo global factible más cercano y lo reparte por estratos."""
 
     requested = _finite_float(fraction, "elongated fraction")
     if not 0.0 <= requested <= 1.0:
@@ -418,7 +418,7 @@ def stratified_elongated_flags(
 
 
 def sample_case(config: CampaignConfig, case: CaseSpec) -> SampleResult:
-    """Sample every size interval for one expanded campaign case."""
+    """Muestrea cada intervalo de tamaños de un caso expandido de campaña."""
 
     _validate_case_against_config(config, case)
     policy = config.sampling_policy

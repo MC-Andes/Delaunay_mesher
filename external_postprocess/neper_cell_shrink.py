@@ -1,14 +1,14 @@
-"""Build rounded, non-overlapping inclusions inside Neper ``.tess`` cells.
+"""Construye inclusiones redondeadas sin solape dentro de celdas ``.tess`` de Neper.
 
-The Neper tessellation is used only as a collection of disjoint convex
-containers.  Each requested inclusion is assigned to a container with enough
-rounded capacity, transformed towards an isotropic vertex covariance, and
-scaled to its exact target volume.  Remaining space is the single matrix
-phase; artificial boundaries between Neper cells are not exported.
+La teselación de Neper se usa solo como colección de contenedores convexos
+disjuntos. Cada inclusión solicitada se asigna a un contenedor con capacidad
+redondeada suficiente, se transforma hacia una covarianza isotrópica de vértices
+y se escala a su volumen objetivo exacto. El espacio restante constituye una
+única fase de matriz; no se exportan fronteras artificiales entre celdas.
 
-This module deliberately does not require a face-count range.  An affine
-transform preserves the source cell's facets, while enforcing the campaign's
-rotation-invariant vertex-cloud aspect-ratio limit.
+El módulo no exige un intervalo de número de caras. Una transformación afín
+conserva las facetas de la celda original y hace cumplir el límite de relación
+de aspecto de la nube de vértices, invariante ante rotaciones.
 """
 
 from __future__ import annotations
@@ -30,12 +30,12 @@ _EPS = 128.0 * np.finfo(float).eps
 
 
 class NeperCellShrinkError(ValueError):
-    """A tessellation cannot contain the requested rounded inclusions."""
+    """Indica que la teselación no puede contener las inclusiones solicitadas."""
 
 
 @dataclass(frozen=True)
 class RoundedCellTemplate:
-    """Volume-preserving rounded transform and usable capacity of one cell."""
+    """Transformación redondeada que conserva volumen y capacidad útil de una celda."""
 
     cell_id: int
     center: np.ndarray
@@ -239,7 +239,7 @@ def build_neper_cell_shrink_particles(
     containment_margin: float = 1.0e-6,
     tolerance: float = 1.0e-8,
 ) -> NeperCellShrinkResult:
-    """Assign and shrink inclusions inside a parsed Neper tessellation."""
+    """Asigna y encoge inclusiones dentro de una teselación de Neper analizada."""
 
     lengths = _box_lengths(box)
     if not inclusions:
@@ -380,7 +380,7 @@ def load_neper_cell_shrink_particles(
     box: object,
     **kwargs: Any,
 ) -> NeperCellShrinkResult:
-    """Load a Neper file and build rounded inclusions from a copy in memory."""
+    """Carga un archivo de Neper y crea inclusiones redondeadas desde una copia."""
 
     path = Path(tessellation)
     topology = load_tessellation(path, tolerance=1.0e-9)

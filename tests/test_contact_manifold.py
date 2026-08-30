@@ -204,9 +204,9 @@ def test_central_face_contact_has_zero_torque_and_equal_opposite_forces():
 
 
 def test_eccentric_contact_has_nonzero_opposite_physical_moments():
-    # Keep the collision geometry fixed but place both physical rotation
-    # centers below the common contact line.  Opposing normal forces therefore
-    # produce nonzero moments with opposing signs.
+    # Se mantiene fija la geometría de colisión, pero ambos centros físicos de
+    # rotación se ubican bajo la línea común de contacto. Las fuerzas normales
+    # opuestas producen así momentos no nulos con signos opuestos.
     first = replace(_box(1, (2.0, 2.0, 2.0)), center=np.array([2.0, 1.75, 2.0]))
     second = replace(_box(2, (2.5, 2.0, 2.0)), center=np.array([2.5, 1.75, 2.0]))
 

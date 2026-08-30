@@ -1,7 +1,7 @@
-"""Tiny isolated OSQP worker for :mod:`optimization_finish`.
+"""Proceso OSQP aislado y mínimo para :mod:`optimization_finish`.
 
-The worker receives only numeric arrays and solver settings.  It cannot import
-or launch the campaign runner.
+El proceso solo recibe arreglos numéricos y configuración del solucionador. No
+puede importar ni iniciar el ejecutor de campañas.
 """
 
 from __future__ import annotations
@@ -16,9 +16,9 @@ from typing import Sequence
 
 import numpy as np
 
-# Executing this file by absolute path sets ``sys.path[0]`` to the packing
-# directory, not the repository root.  Add the resolved root explicitly so the
-# isolated interpreter imports exactly this checkout without an installation.
+# Ejecutar este archivo por ruta absoluta establece ``sys.path[0]`` en el
+# directorio de empaquetamiento, no en la raíz. Se añade explícitamente la raíz
+# resuelta para que el intérprete aislado importe esta copia sin instalarla.
 _REPOSITORY = Path(__file__).resolve().parents[2]
 if str(_REPOSITORY) not in sys.path:
     sys.path.insert(0, str(_REPOSITORY))
@@ -30,7 +30,7 @@ from external_postprocess.packing.optimization_finish import (
 )
 if __package__:
     from .worker_path_guard import assert_outside_official_campaign
-else:  # pragma: no cover - isolated interpreter executes this file directly
+else:  # pragma: no cover - el intérprete aislado ejecuta este archivo
     from worker_path_guard import assert_outside_official_campaign
 
 

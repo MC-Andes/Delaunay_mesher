@@ -1,8 +1,9 @@
-"""Interchangeable aggregate-packing backends.
+"""Motores intercambiables para el empaquetamiento de agregados.
 
-``solve_packing`` is the stable integration point.  It preserves the existing
-``PlacementResult`` contract while allowing backend-specific constructor
-settings to be supplied separately from common ``PlacementSettings``.
+``solve_packing`` es el punto de integración estable. Conserva el contrato
+existente de ``PlacementResult`` y permite proporcionar por separado la
+configuración específica de cada motor y la configuración común
+``PlacementSettings``.
 """
 
 from __future__ import annotations
@@ -79,7 +80,7 @@ def available_backends() -> tuple[str, ...]:
 
 
 def get_backend(name: str, **overrides: Any) -> PackingBackend:
-    """Construct a named backend or raise with the available names."""
+    """Construye el motor indicado o informa cuáles nombres están disponibles."""
 
     normalized = _ALIASES.get(str(name).strip().lower(), str(name).strip().lower())
     try:
@@ -99,7 +100,7 @@ def solve_packing(
     backend: str = "blue_noise_fire",
     backend_settings: Mapping[str, Any] | None = None,
 ) -> PlacementResult:
-    """Create and run one backend using the common placement contract."""
+    """Crea y ejecuta un motor mediante el contrato común de colocación."""
 
     solver = get_backend(backend, **dict(backend_settings or {}))
     return solver.solve(particles, box, int(seed), settings or PlacementSettings())

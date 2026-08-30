@@ -1,9 +1,9 @@
-"""Gate-A-only runner for polishing a frozen external-reference pose.
+"""Ejecutor exclusivo de puerta A para pulir una pose de referencia congelada.
 
-This command cannot start or resume a campaign.  It reconstructs the canonical
-geometry for ``CA2_A2_G1_R01``, applies the supplied rigid poses, runs the
-optional SQP polisher, and persists an independently validated research
-artifact.
+Este comando no puede iniciar ni reanudar una campaña. Reconstruye la geometría
+canónica de ``CA2_A2_G1_R01``, aplica las poses rígidas proporcionadas, ejecuta
+el pulidor SQP opcional y persiste un artefacto de investigación validado de
+forma independiente.
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ def _placed_from_matrix_pose(
 def load_frozen_case_pose(
     config_path: str | Path, case_id: str, pose_path: str | Path
 ) -> tuple[Any, tuple[PlacedParticle, ...]]:
-    """Reconstruct canonical shapes and apply one audited rigid-pose fixture."""
+    """Reconstruye formas canónicas y aplica un conjunto auditado de poses rígidas."""
 
     from ..packing_benchmark import reconstruct_case
 
@@ -136,7 +136,7 @@ def load_frozen_case_pose(
 def load_frozen_gate_a_pose(
     config_path: str | Path, pose_path: str | Path
 ) -> tuple[Any, tuple[PlacedParticle, ...]]:
-    """Backward-compatible Gate-A-only frozen-pose loader."""
+    """Cargador de poses congeladas de puerta A compatible con versiones anteriores."""
 
     return load_frozen_case_pose(config_path, CASE_ID, pose_path)
 
@@ -150,7 +150,7 @@ def run_sqp_case_reference(
     worker_python: str | Path,
     settings: SqpFinishSettings | None = None,
 ) -> dict[str, Any]:
-    """Run the isolated QP polisher on one explicitly selected research case."""
+    """Ejecuta el pulidor QP aislado en un caso de investigación seleccionado explícitamente."""
 
     started = perf_counter()
     options = settings or SqpFinishSettings(handoff_contact_count=16)
@@ -244,7 +244,7 @@ def run_sqp_reference(
     worker_python: str | Path,
     settings: SqpFinishSettings | None = None,
 ) -> dict[str, Any]:
-    """Backward-compatible Gate-A-only SQP reference runner."""
+    """Ejecutor SQP de referencia para puerta A compatible con versiones anteriores."""
 
     return run_sqp_case_reference(
         config_path,

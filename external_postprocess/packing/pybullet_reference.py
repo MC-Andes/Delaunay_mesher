@@ -1,10 +1,11 @@
-"""Isolated PyBullet reference relaxation for Gate-A case CA2_A2_G1_R01.
+"""Relajación PyBullet aislada de referencia para el caso CA2_A2_G1_R01 de puerta A.
 
-This module is deliberately *not* registered as a production packing backend.
-It imports PyBullet lazily, runs in ``DIRECT`` mode, preserves every particle at
-full scale, and judges the result with the repository's independent convex SAT
-implementation.  The command-line entry point is intentionally pinned to one
-case so it cannot start or resume the 72-case campaign by accident.
+Este módulo deliberadamente *no* se registra como motor de empaquetamiento de
+producción. Importa PyBullet de forma diferida, lo ejecuta en modo ``DIRECT``,
+conserva cada partícula a escala completa y evalúa el resultado con la
+implementación SAT convexa independiente. El punto de entrada de línea de
+comandos se limita intencionalmente a un caso para impedir que inicie o reanude
+por accidente la campaña de 72 casos.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ _EPS = 64.0 * np.finfo(float).eps
 
 @dataclass(frozen=True)
 class PyBulletReferenceSettings:
-    """Numerical budget for the optional external reference simulation."""
+    """Presupuesto numérico de la simulación externa opcional de referencia."""
 
     max_steps: int = 7_200
     time_step: float = 1.0 / 240.0
@@ -87,11 +88,12 @@ class PyBulletReferenceSettings:
 
 @dataclass(frozen=True)
 class PyBulletPopulationResult:
-    """In-memory result of an isolated PyBullet population relaxation.
+    """Resultado en memoria de una relajación poblacional PyBullet aislada.
 
-    The reusable population API deliberately returns data instead of writing
-    campaign or pose artifacts.  Its worker protocol files live in a temporary
-    directory and disappear before this value is returned.
+    La API poblacional reutilizable devuelve datos deliberadamente en lugar de
+    escribir artefactos de campaña o de poses. Los archivos de protocolo del
+    proceso residen en un directorio temporal y desaparecen antes de devolver
+    este valor.
     """
 
     particles: tuple[PlacedParticle, ...]
@@ -130,13 +132,13 @@ def _atomic_json(path: Path, value: Mapping[str, Any]) -> None:
 
 
 def _matrix_to_xyzw(matrix: np.ndarray) -> tuple[float, float, float, float]:
-    """Convert a proper 3-D rotation matrix to PyBullet's xyzw quaternion."""
+    """Convierte una matriz de rotación 3D propia al cuaternión xyzw de PyBullet."""
 
     rotation = np.asarray(matrix, dtype=float)
     if rotation.shape != (3, 3) or not np.all(np.isfinite(rotation)):
         raise ValueError("orientation must be a finite 3x3 matrix")
-    # Stable branch formulation; the result is canonicalized to w >= 0 only
-    # to make persisted poses deterministic (q and -q represent one rotation).
+    # Formulación estable por ramas; el resultado solo se normaliza a w >= 0
+    # para que las poses persistidas sean deterministas (q y -q son una rotación).
     trace = float(np.trace(rotation))
     if trace > 0.0:
         scale = 2.0 * math.sqrt(max(trace + 1.0, 0.0))
@@ -175,7 +177,7 @@ def _matrix_to_xyzw(matrix: np.ndarray) -> tuple[float, float, float, float]:
 
 
 def _xyzw_to_matrix(quaternion: Sequence[float]) -> np.ndarray:
-    """Convert a PyBullet xyzw quaternion into a row-vector rotation matrix."""
+    """Convierte un cuaternión xyzw de PyBullet en matriz para vectores fila."""
 
     values = np.asarray(quaternion, dtype=float)
     if values.shape != (4,) or not np.all(np.isfinite(values)):
@@ -195,7 +197,7 @@ def _xyzw_to_matrix(quaternion: Sequence[float]) -> np.ndarray:
 
 
 def _placed_from_pose(source: Any, position: Sequence[float], quaternion: Sequence[float]) -> PlacedParticle:
-    """Reconstruct one full-scale rigid body from a PyBullet base pose."""
+    """Reconstruye un cuerpo rígido a escala completa desde una pose base de PyBullet."""
 
     center = np.asarray(position, dtype=float)
     rotation = _xyzw_to_matrix(quaternion)
@@ -223,11 +225,12 @@ def _placed_particle_from_pose(
     position: Sequence[float],
     quaternion: Sequence[float],
 ) -> PlacedParticle:
-    """Move an already placed rigid body to a PyBullet base pose.
+    """Mueve un cuerpo rígido ya colocado hasta una pose base de PyBullet.
 
-    Unlike :func:`_placed_from_pose`, this helper retains the body's existing
-    local frame.  That distinction matters for a reusable population API:
-    ``PlacedParticle.center`` need not equal the arithmetic vertex centroid.
+    A diferencia de :func:`_placed_from_pose`, este auxiliar conserva el marco
+    local existente del cuerpo. La distinción importa en una API poblacional
+    reutilizable: ``PlacedParticle.center`` no tiene que coincidir con el
+    centroide aritmético de sus vértices.
     """
 
     center = np.asarray(position, dtype=float)
@@ -251,12 +254,12 @@ def _placed_particle_from_pose(
 
 
 def _body_local_vertices(particle: PlacedParticle) -> np.ndarray:
-    """Return vertices in Bullet's body frame without applying rotation twice."""
+    """Obtiene vértices en el marco corporal de Bullet sin aplicar dos veces la rotación."""
 
     orientation = np.asarray(particle.orientation, dtype=float)
     if orientation.shape != (3, 3):
         raise ValueError("the PyBullet reference accepts only 3-D particles")
-    # With row-vector convention, world = body_local @ R.T + center.
+    # Con la convención de vectores fila: mundo = local_cuerpo @ R.T + centro.
     return (particle.vertices - particle.center) @ orientation
 
 
@@ -275,7 +278,7 @@ def _validated_worker_result(
     report_path: Path,
     particle_count: int,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-    """Load and structurally validate the isolated worker response."""
+    """Carga y valida estructuralmente la respuesta del proceso aislado."""
 
     if not result_path.is_file() or not report_path.is_file():
         raise RuntimeError("isolated PyBullet worker did not produce both required results")
@@ -380,7 +383,7 @@ def _simulate_population_in_workspace(
     worker_python: str | Path | None,
     workspace: Path,
 ) -> PyBulletPopulationResult:
-    """Shared worker protocol used by the in-memory and legacy runners."""
+    """Protocolo de proceso común para los ejecutores en memoria e histórico."""
 
     initial = tuple(population)
     if not initial:
@@ -571,12 +574,12 @@ def simulate_population(
     clearance: float = 0.0,
     worker_python: str | Path | None = None,
 ) -> PyBulletPopulationResult:
-    """Relax one initialized population with the isolated PyBullet worker.
+    """Relaja una población inicializada mediante el proceso PyBullet aislado.
 
-    This function has no configuration, case-selection, campaign, resume, or
-    export responsibilities.  All worker exchange files are temporary.  The
-    caller receives the final full-scale particles plus the independently
-    evaluated report and checkpoint trace entirely in memory.
+    Esta función no gestiona configuración, selección de casos, campañas,
+    reanudación ni exportación. Todos los archivos de intercambio son
+    temporales. El llamador recibe en memoria las partículas finales a escala
+    completa, el informe evaluado independientemente y la traza de control.
     """
 
     if not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
@@ -600,7 +603,7 @@ def _initial_population(
     solver_settings: BlueNoiseFireSettings,
     placement_seed: int,
 ) -> tuple[tuple[PlacedParticle, ...], dict[str, Any]]:
-    """Reproduce restart zero of the research FIRE initialization exactly."""
+    """Reproduce exactamente el reinicio cero de la inicialización FIRE de investigación."""
 
     root = np.random.SeedSequence(int(placement_seed))
     restart = root.spawn(reconstructed.settings.max_restarts + 1)[0]
@@ -639,11 +642,11 @@ def run_reference(
     worker_python: str | Path | None = None,
     case_id: str = CASE_ID,
 ) -> dict[str, Any]:
-    """Run one explicit research case and persist auditable output.
+    """Ejecuta un caso explícito de investigación y persiste una salida auditable.
 
-    The public CLI never exposes ``case_id`` and remains pinned to Gate A.
-    Higher validation gates may call this function explicitly, one case at a
-    time, from a separate runner that cannot resume the campaign.
+    La interfaz pública nunca expone ``case_id`` y permanece limitada a la
+    puerta A. Las puertas superiores pueden llamar esta función explícitamente,
+    caso por caso, desde un ejecutor separado que no puede reanudar la campaña.
     """
     from ..campaign import derive_subseed
     from ..packing_benchmark import _validate_particle_preservation, reconstruct_case
@@ -675,10 +678,10 @@ def run_reference(
         clearance=reconstructed.settings.clearance,
     )
 
-    # The reusable core owns the complete isolated worker protocol.  This case
-    # runner supplies its output directory as the protocol workspace so the
-    # three historical worker audit artifacts remain part of its output.  The
-    # public in-memory API uses the same core with a temporary workspace.
+    # El núcleo reutilizable controla todo el protocolo del proceso aislado.
+    # Este ejecutor usa su directorio de salida como espacio del protocolo para
+    # conservar los tres artefactos históricos de auditoría. La API pública en
+    # memoria usa el mismo núcleo con un espacio temporal.
     simulation = _simulate_population_in_workspace(
         initial,
         lower,
@@ -830,8 +833,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings,
     )
     print(json.dumps(_jsonable(report), indent=2, sort_keys=True))
-    # A reference miss is a measured result, not an execution error.  Non-zero
-    # exits are reserved for installation/configuration/runtime failures.
+    # No alcanzar la referencia es un resultado medido, no un error de
+    # ejecución. Las salidas distintas de cero se reservan para fallos de
+    # instalación, configuración o ejecución.
     return 0
 
 

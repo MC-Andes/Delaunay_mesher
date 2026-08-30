@@ -1,9 +1,9 @@
-"""Pure particle-gradation planning for two- and three-dimensional models.
+"""Planificación pura de granulometría para modelos bidimensionales y tridimensionales.
 
-This module deliberately has no Neper or Gmsh dependency.  It validates the
-gradation input, converts the requested fractions into deterministic integer
-particle counts, derives the specimen size, and writes the auditable planning
-files consumed by later geometry stages.
+Este módulo no depende deliberadamente de Neper ni de Gmsh. Valida la entrada
+granulométrica, convierte las fracciones solicitadas en cantidades enteras y
+deterministas de partículas, calcula el tamaño de la probeta y escribe los
+archivos auditables de planificación consumidos por las etapas geométricas.
 """
 
 from __future__ import annotations
@@ -23,15 +23,15 @@ LENGTH_UNIT = "in"
 
 
 class ParticleModelError(ValueError):
-    """Base class for controlled errors raised by the particle planner."""
+    """Clase base de errores controlados del planificador de partículas."""
 
 
 class GradationCSVError(ParticleModelError):
-    """The gradation CSV does not satisfy the strict input contract."""
+    """El CSV granulométrico no satisface el contrato estricto de entrada."""
 
 
 class GradationToleranceError(ParticleModelError):
-    """Integer particle counts cannot meet the requested gradation tolerance."""
+    """Las cantidades enteras no permiten cumplir la tolerancia granulométrica solicitada."""
 
 
 def _is_finite_number(value: object) -> bool:
@@ -43,7 +43,7 @@ def _is_finite_number(value: object) -> bool:
 
 @dataclass(frozen=True)
 class GradationInput:
-    """One validated row from a gradation CSV."""
+    """Fila validada de un archivo CSV granulométrico."""
 
     class_id: int
     diameter_in: float
@@ -53,7 +53,7 @@ class GradationInput:
 
 @dataclass(frozen=True)
 class ParticleSizeClass:
-    """Requested and realized data for one equivalent-diameter class."""
+    """Datos solicitados y realizados de una clase de diámetro equivalente."""
 
     class_id: int
     diameter_in: float
@@ -68,7 +68,7 @@ class ParticleSizeClass:
 
 @dataclass(frozen=True)
 class ParticleInstance:
-    """One particle and the ideal measure of its Laguerre container."""
+    """Partícula y medida ideal de su contenedor de Laguerre."""
 
     particle_id: int
     class_id: int
@@ -79,7 +79,7 @@ class ParticleInstance:
 
 @dataclass(frozen=True)
 class ParticleModelPlan:
-    """Complete deterministic input plan for a particle-matrix model."""
+    """Plan determinista completo de entrada para un modelo partícula-matriz."""
 
     spatial_dimension: int
     particle_count: int
@@ -108,25 +108,25 @@ class ParticleModelPlan:
 
     @property
     def classes(self) -> Tuple[ParticleSizeClass, ...]:
-        """Short alias used by geometry and reporting callers."""
+        """Alias breve usado por los componentes geométricos y de informes."""
 
         return self.gradation_classes
 
     @property
     def continuous_counts(self) -> Tuple[float, ...]:
-        """Continuous ideal counts in gradation-file order."""
+        """Cantidades ideales continuas en el orden del archivo granulométrico."""
 
         return tuple(item.continuous_count for item in self.gradation_classes)
 
     @property
     def integer_counts(self) -> Tuple[int, ...]:
-        """Refined integer counts in gradation-file order."""
+        """Cantidades enteras refinadas en el orden del archivo granulométrico."""
 
         return tuple(item.integer_count for item in self.gradation_classes)
 
     @property
     def class_absolute_errors(self) -> Tuple[float, ...]:
-        """Absolute fraction errors in gradation-file order."""
+        """Errores absolutos de fracción en el orden del archivo granulométrico."""
 
         return tuple(item.absolute_error for item in self.gradation_classes)
 
@@ -154,11 +154,11 @@ def load_gradation_csv(
     *,
     percent_sum_tolerance: float = DEFAULT_PERCENT_SUM_TOLERANCE,
 ) -> Tuple[GradationInput, ...]:
-    """Read and strictly validate a gradation CSV.
+    """Lee y valida estrictamente un archivo CSV granulométrico.
 
-    Percentages are retained as entered and are also normalized to fractions.
-    The header and number of columns are exact; malformed rows identify both
-    their line number and offending value.
+    Los porcentajes se conservan como fueron introducidos y también se
+    normalizan a fracciones. El encabezado y el número de columnas son exactos;
+    las filas incorrectas identifican su número de línea y el valor causante.
     """
 
     csv_path = Path(path)
@@ -272,7 +272,7 @@ def _validate_dimension(spatial_dimension: int) -> None:
 def particle_measure_from_diameter(
     diameter_in: float, spatial_dimension: int
 ) -> float:
-    """Return circular area in 2D or spherical volume in 3D."""
+    """Calcula el área circular en 2D o el volumen esférico en 3D."""
 
     _validate_dimension(spatial_dimension)
     if not _is_finite_number(diameter_in) or diameter_in <= 0.0:
@@ -286,7 +286,7 @@ def particle_measure_from_diameter(
 
 
 def equivalent_diameter_from_measure(measure: float, spatial_dimension: int) -> float:
-    """Invert :func:`particle_measure_from_diameter`."""
+    """Invierte :func:`particle_measure_from_diameter`."""
 
     _validate_dimension(spatial_dimension)
     if not _is_finite_number(measure) or measure <= 0.0:
@@ -300,7 +300,7 @@ def equivalent_diameter_from_measure(measure: float, spatial_dimension: int) -> 
 
 
 def derive_seed(seed: int, label: str) -> int:
-    """Derive a stable, independent 32-bit seed from an integer and label."""
+    """Deriva una semilla estable e independiente de 32 bits desde un entero y una etiqueta."""
 
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ParticleModelError(f"seed must be an integer; received {seed!r}")
@@ -327,18 +327,18 @@ def _continuous_counts(
 def _largest_remainder_counts(
     continuous_counts: Sequence[float], particle_count: int
 ) -> Tuple[int, ...]:
-    """Apply Hamilton allocation after reserving one item for every class."""
+    """Aplica la asignación de Hamilton tras reservar un elemento para cada clase."""
 
     class_count = len(continuous_counts)
     remaining = particle_count - class_count
     if remaining == 0:
         return (1,) * class_count
 
-    # Values below one cannot surrender their mandatory particle.  Redistribute
-    # the remaining ideal demand proportionally among classes that can use it.
+    # Los valores menores que uno no pueden ceder su partícula obligatoria. La
+    # demanda ideal restante se redistribuye entre las clases que pueden usarla.
     extra_weights = [max(value - 1.0, 0.0) for value in continuous_counts]
     extra_weight_sum = math.fsum(extra_weights)
-    if extra_weight_sum <= 0.0:  # Defensive; sum(continuous_counts) > class_count.
+    if extra_weight_sum <= 0.0:  # Defensa: sum(continuous_counts) > class_count.
         extra_weights = list(continuous_counts)
         extra_weight_sum = math.fsum(extra_weights)
     quotas = [remaining * value / extra_weight_sum for value in extra_weights]
@@ -388,7 +388,7 @@ def _refine_counts(
     requested_fractions: Sequence[float],
     continuous_counts: Sequence[float],
 ) -> Tuple[int, ...]:
-    """Find a deterministic unit-exchange local optimum of the error tuple."""
+    """Encuentra un óptimo local determinista por intercambio unitario del error."""
 
     counts = list(initial_counts)
     while True:
@@ -411,7 +411,7 @@ def _refine_counts(
                 )
                 if candidate_score >= current_score:
                     continue
-                # The indexes make otherwise identical choices deterministic.
+                # Los índices hacen deterministas elecciones que serían idénticas.
                 candidate_key = (candidate_score, donor, recipient)
                 if best_key is None or candidate_key < best_key:
                     best_key = candidate_key
@@ -425,7 +425,7 @@ def _refine_counts(
 def _stable_mixture_order(
     counts: Sequence[int], mixture_seed: int
 ) -> List[int]:
-    """Return shuffled class IDs without relying on Python's hash randomization."""
+    """Devuelve identificadores de clase mezclados sin depender del hash aleatorio de Python."""
 
     tagged_instances = []
     for class_id, count in enumerate(counts, start=1):
@@ -448,7 +448,7 @@ def build_particle_model_plan(
     enforce_tolerance: bool = True,
     percent_sum_tolerance: float = DEFAULT_PERCENT_SUM_TOLERANCE,
 ) -> ParticleModelPlan:
-    """Build the complete 2D or 3D particle plan from a gradation CSV."""
+    """Construye el plan completo de partículas 2D o 3D desde un CSV granulométrico."""
 
     _validate_dimension(spatial_dimension)
     rows = load_gradation_csv(
@@ -476,7 +476,7 @@ def build_particle_model_plan(
             "gradation_tolerance must be a finite non-negative fraction; "
             f"received {gradation_tolerance!r}"
         )
-    # Validate before deriving all three downstream seeds.
+    # Se valida antes de derivar las tres semillas de las etapas posteriores.
     mixture_seed = derive_seed(seed, "class-mixture")
     neper_seed = derive_seed(seed, "neper-candidates")
     shape_seed = derive_seed(seed, "particle-shapes")
@@ -547,7 +547,7 @@ def build_particle_model_plan(
         )
         for particle_id, class_id in enumerate(mixture, start=1)
     )
-    # At this stage particle i is assigned to the future Neper cell i.
+    # En esta etapa, la partícula i se asigna a la futura celda i de Neper.
     cell_assignments = tuple((item.particle_id, item.particle_id) for item in instances)
     container_targets = tuple(item.target_container_measure for item in instances)
 
@@ -585,7 +585,7 @@ def build_particle_model_plan(
 
 
 def particle_plan_to_dict(plan: ParticleModelPlan) -> Dict[str, object]:
-    """Convert a plan to a stable, JSON-serializable audit structure."""
+    """Convierte el plan en una estructura de auditoría estable y serializable en JSON."""
 
     result = asdict(plan)
     result["cell_assignments"] = [
@@ -660,9 +660,9 @@ def _write_gradation_report(plan: ParticleModelPlan, path: Path) -> None:
 
 
 def _write_particle_instances(plan: ParticleModelPlan, path: Path) -> None:
-    # Geometry-derived columns are included now and intentionally left blank so
-    # later stages can enrich the same stable table rather than invent a second
-    # per-particle schema.
+    # Las columnas derivadas de la geometría se incluyen vacías para que etapas
+    # posteriores enriquezcan la misma tabla estable en lugar de crear un segundo
+    # esquema por partícula.
     header = (
         "particle_id",
         "cell_id",
@@ -706,7 +706,7 @@ def _write_particle_instances(plan: ParticleModelPlan, path: Path) -> None:
 def write_particle_model_outputs(
     plan: ParticleModelPlan, output_dir: Path | str
 ) -> Dict[str, Path]:
-    """Write all five stage-one planning artifacts and return their paths."""
+    """Escribe los cinco artefactos de planificación de la primera etapa y devuelve sus rutas."""
 
     destination = Path(output_dir)
     destination.mkdir(parents=True, exist_ok=True)
