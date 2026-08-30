@@ -8,7 +8,7 @@ las tablas proporcionadas por el llamador deben respetar el contrato previsto.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 import json
 import math
@@ -268,7 +268,9 @@ class ElongatedParticles:
     threshold: float = 3.0
     aspect_ratio_range: tuple[float, float] = (3.05, 4.0)
     basis: str = "particle_count"
-    fractions: Mapping[str, float] = NO_ELONGATED_FRACTIONS
+    fractions: Mapping[str, float] = field(
+        default_factory=lambda: NO_ELONGATED_FRACTIONS
+    )
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
@@ -347,25 +349,31 @@ class CampaignConfig:
     sampling_tolerance: float | None
     boundary_conditions: BoundaryConditions
     topology_profile: TopologyProfile = TopologyProfile.SINGLE_MATRIX
-    shape_generation: Mapping[str, Any] = MappingProxyType(
-        {
-            "face_count_range": (5, 10),
-            "minimum_feature_size": 1.0e-6,
-            "radial_jitter": 0.08,
-            "regular_aspect_ratio_range": (1.0, 1.35),
-        }
+    shape_generation: Mapping[str, Any] = field(
+        default_factory=lambda: MappingProxyType(
+            {
+                "face_count_range": (5, 10),
+                "minimum_feature_size": 1.0e-6,
+                "radial_jitter": 0.08,
+                "regular_aspect_ratio_range": (1.0, 1.35),
+            }
+        )
     )
-    placement: Mapping[str, Any] = MappingProxyType(
-        {
-            "backend": "legacy_growth",
-            "max_attempts_per_particle": 2000,
-            "max_restarts": 20,
-            "clearance": 0.0,
-            "tolerance": 1.0e-9,
-            "relaxation_steps": 200,
-        }
+    placement: Mapping[str, Any] = field(
+        default_factory=lambda: MappingProxyType(
+            {
+                "backend": "legacy_growth",
+                "max_attempts_per_particle": 2000,
+                "max_restarts": 20,
+                "clearance": 0.0,
+                "tolerance": 1.0e-9,
+                "relaxation_steps": 200,
+            }
+        )
     )
-    decisions: Mapping[str, Any] = MappingProxyType({})
+    decisions: Mapping[str, Any] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
     def __post_init__(self) -> None:
         if (
