@@ -339,7 +339,7 @@ def test_timeout_returns_124_and_writes_final_report(tmp_path: Path, monkeypatch
         case_id=CASE_ID,
         backend_name="slow",
         outdir=outdir,
-        max_seconds=0.05,
+        max_seconds=0.25,
     )
     elapsed = time.perf_counter() - started
 

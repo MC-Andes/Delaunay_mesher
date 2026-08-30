@@ -1,5 +1,9 @@
 # Generador de mallas partícula-matriz con Neper, Gmsh y SAT
 
+[![CI](https://github.com/MC-Andes/Delaunay_mesher/actions/workflows/ci.yml/badge.svg)](https://github.com/MC-Andes/Delaunay_mesher/actions/workflows/ci.yml)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
+[![Estándares MC--Andes](https://img.shields.io/badge/MC--Andes-estándares-5b4b8a.svg)](https://github.com/MC-Andes/standards)
+
 Este repositorio genera geometrías y mallas reproducibles de agregados convexos
 dentro de una matriz continua. Incluye flujos 2D y 3D, campañas paramétricas de
 72 casos, control granulométrico, partículas regulares no alargadas, validación
@@ -15,6 +19,14 @@ El proyecto ofrece dos familias de trabajo:
 Los resultados no se versionan. Los directorios `output/`, `neper_output/` y
 `visualizations/` están ignorados para que Git contenga únicamente código,
 pruebas, configuraciones y ejemplos reproducibles.
+
+## Estado y gobernanza
+
+El proyecto está en fase alfa y aún no ha publicado `v0.1.0`. Sigue las
+[normas de MC-Andes](https://github.com/MC-Andes/standards): cambios mediante
+Pull Request, Conventional Commits, revisión independiente, Semantic Versioning
+y CI obligatoria. Consulte [`CONTRIBUTING.md`](CONTRIBUTING.md) antes de proponer
+cambios y [`SUPPORT.md`](SUPPORT.md) para elegir el canal adecuado.
 
 ## Capacidades principales
 
@@ -37,7 +49,7 @@ pruebas, configuraciones y ejemplos reproducibles.
 ## Requisitos
 
 - macOS o Linux.
-- Python 3.9 o posterior.
+- Python 3.11 o 3.12.
 - Compilador C/C++, CMake, Ninja y utilidades de construcción.
 - Neper 5.0.0 para los flujos basados en teselaciones.
 - Gmsh para el mallado del modelo partícula-matriz.
@@ -235,6 +247,9 @@ Ejecute la suite completa antes de integrar cambios:
 PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -p no:cacheprovider
 ```
 
+La CI añade Ruff, cobertura global mínima de 70 % y documentación MkDocs
+estricta. Los comandos completos están en [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
 ## Estructura del repositorio
 
 - `external_postprocess/`: campaña externa, empaquetamiento, topología,
@@ -255,3 +270,33 @@ cambios geométricos deben acompañarse de pruebas y conservar las validaciones
 independientes. Las salidas de campañas, entornos virtuales, dependencias
 compiladas, imágenes y documentos de investigación deben permanecer fuera de
 Git.
+
+## Excepciones técnicas documentadas
+
+Este repositorio precede a la plantilla Python de MC-Andes y conserva módulos
+planos además del paquete `external_postprocess`; migrarlos a `src/` alteraría
+interfaces existentes. Asimismo, la evidencia de la campaña 3D sella
+`requirements.txt`, la configuración productiva y el núcleo Python. Por ello:
+
+- CI cubre Python 3.11 y 3.12; Python 3.13 queda pendiente de validar el stack
+  científico fijado;
+- Ruff comienza con errores críticos de sintaxis y nombres; la adopción del
+  perfil completo `E/F/I/B/UP` será incremental;
+- no se hará una migración masiva de layout, formato o tipado junto con cambios
+  numéricos.
+
+Estas excepciones protegen la reproducibilidad y no reducen pruebas, cobertura,
+revisión por pares, documentación ni protección de `main`.
+
+## Citación
+
+Use los metadatos de [`CITATION.cff`](CITATION.cff). Hasta publicar la primera
+release, cite además el commit exacto utilizado y la configuración de campaña.
+
+## Seguridad y licencia
+
+Las vulnerabilidades se reportan de forma privada según
+[`SECURITY.md`](SECURITY.md). El código propio se distribuye bajo la
+[licencia MIT](LICENSE). Neper, Gmsh, PyBullet, OSQP y las demás dependencias
+externas conservan sus licencias respectivas y no quedan relicenciadas por este
+repositorio.
