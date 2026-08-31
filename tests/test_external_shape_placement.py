@@ -20,11 +20,13 @@ from external_postprocess.placement import (
 from external_postprocess.shape_generation import (
     generate_shape,
     generate_shapes,
+    minimum_parallel_separation_degrees,
     polygon_area,
     polygon_signed_area,
     polyhedron_signed_volume,
     polyhedron_volume,
     section_particle,
+    shape_irregularity_index,
 )
 
 
@@ -239,9 +241,9 @@ def test_sat_3d_uses_faces_and_edge_cross_axes():
     assert not sat_overlap(particle, separated)
 
 
-def test_placed_polyhedron_caches_unique_unit_edge_directions_through_resize():
+def test_irregular_polyhedron_caches_all_unique_edge_directions_through_resize():
     particle = generate_shape(
-        _sample("cached-prism", 125.0, 1.2),
+        _sample("cached-irregular", 125.0, 1.2),
         3,
         8321,
         face_count_range=(10, 10),
@@ -266,7 +268,7 @@ def test_placed_polyhedron_caches_unique_unit_edge_directions_through_resize():
     raw_edges = _edge_vectors(placed.vertices, placed.facets)
     directions = placed._sat_edge_vectors
     assert len(raw_edges) == 24
-    assert len(directions) == 9
+    assert len(directions) == len(raw_edges)
     np.testing.assert_allclose(np.linalg.norm(directions, axis=1), 1.0, atol=2.0e-15)
     pairwise_alignment = np.abs(directions @ directions.T)
     assert np.all(pairwise_alignment[np.triu_indices(len(directions), 1)] < 1.0 - 1.0e-12)
@@ -281,6 +283,38 @@ def test_placed_polyhedron_caches_unique_unit_edge_directions_through_resize():
     np.testing.assert_allclose(
         np.linalg.norm(resized._sat_edge_vectors, axis=1), 1.0, atol=2.0e-15
     )
+
+
+@pytest.mark.parametrize("dimension", (2, 3))
+def test_all_controlled_shapes_are_measurably_irregular_without_parallel_features(
+    dimension,
+):
+    particles = [
+        generate_shape(
+            _sample(seed, 125.0, 1.2),
+            dimension,
+            12000 + seed,
+            face_count_range=(5, 10),
+            radial_jitter=0.28,
+            minimum_irregularity=0.12,
+            minimum_parallel_angle_degrees=4.0,
+            max_regeneration_attempts=128,
+        )
+        for seed in range(40)
+    ]
+
+    assert all(
+        5 <= (len(particle.vertices) if dimension == 2 else len(particle.facets)) <= 10
+        for particle in particles
+    )
+    assert min(
+        shape_irregularity_index(particle.vertices, particle.facets)
+        for particle in particles
+    ) >= 0.12
+    assert min(
+        minimum_parallel_separation_degrees(particle.vertices, particle.facets)
+        for particle in particles
+    ) >= 4.0
 
 
 def test_cached_unique_edge_directions_match_full_edge_sat_and_penetration():

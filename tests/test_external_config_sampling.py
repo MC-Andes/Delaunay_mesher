@@ -100,6 +100,31 @@ def test_resolved_configuration_json_round_trip_and_decision_audit(tmp_path):
     assert loaded.placement["max_attempts_per_particle"] == 2000
 
 
+def test_irregular_shape_quality_constraints_are_validated_and_roundtrip():
+    raw = CampaignConfig.default().to_dict()
+    raw["shape_generation"].update(
+        {
+            "radial_jitter": 0.28,
+            "minimum_irregularity": 0.12,
+            "minimum_parallel_angle_degrees": 4.0,
+        }
+    )
+    config = CampaignConfig.from_mapping(raw)
+
+    assert config.shape_generation["minimum_irregularity"] == pytest.approx(0.12)
+    assert config.shape_generation["minimum_parallel_angle_degrees"] == pytest.approx(4.0)
+    assert CampaignConfig.from_mapping(config.to_dict()).to_dict() == config.to_dict()
+
+    raw["shape_generation"]["minimum_irregularity"] = -0.01
+    with pytest.raises(ConfigError, match="minimum_irregularity"):
+        CampaignConfig.from_mapping(raw)
+
+    raw = CampaignConfig.default().to_dict()
+    raw["shape_generation"]["minimum_parallel_angle_degrees"] = 90.0
+    with pytest.raises(ConfigError, match="minimum_parallel_angle_degrees"):
+        CampaignConfig.from_mapping(raw)
+
+
 def test_blue_noise_fire_configuration_is_resolved_immutable_and_roundtrippable():
     raw = CampaignConfig.default().to_dict()
     raw["placement"].update(

@@ -10,7 +10,7 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
 import tempfile
@@ -278,6 +278,10 @@ def _make_shapes(config: CampaignConfig, case: CaseSpec, sample: SampleResult) -
         elongated_threshold=config.elongated_particles.threshold,
         min_feature_size=minimum_feature,
         min_face_area=minimum_face_area if generation_dimension == 3 else 0.0,
+        minimum_irregularity=float(shape.get("minimum_irregularity", 0.06)),
+        minimum_parallel_angle_degrees=float(
+            shape.get("minimum_parallel_angle_degrees", 2.0)
+        ),
     )
 
 
@@ -552,6 +556,12 @@ def generate_case(
             else tuple(config.shape_generation["face_count_range"])
         ),
         minimum_feature_size=float(config.shape_generation["minimum_feature_size"]),
+        minimum_irregularity=float(
+            config.shape_generation.get("minimum_irregularity", 0.06)
+        ),
+        minimum_parallel_angle_degrees=float(
+            config.shape_generation.get("minimum_parallel_angle_degrees", 2.0)
+        ),
         overlap_tolerance=float(config.placement["tolerance"]),
     )
     topology = build_topology(
@@ -941,11 +951,19 @@ def _load_resumable_rows(
 
 
 def _isolated_canary_path_allowed(
-    *, repository: Path, requested_outdir: Path, resolved_outdir: Path, case_id: str
+    *,
+    repository: Path,
+    requested_outdir: Path,
+    resolved_outdir: Path,
+    case_id: str,
+    approved_root_relative: Path = Path(
+        "output/packing_research/gate_e/cli_canaries"
+    ),
+    protected_campaign_relative: Path = Path(
+        "output/external_campaign_3d_w100"
+    ),
 ) -> bool:
-    approved_root = (
-        repository / "output" / "packing_research" / "gate_e" / "cli_canaries"
-    )
+    approved_root = repository / approved_root_relative
     lexical = Path(
         os.path.abspath(os.path.expanduser(os.fspath(requested_outdir)))
     )
@@ -965,9 +983,7 @@ def _isolated_canary_path_allowed(
     resolved_approved = approved_root.resolve(strict=False)
     if resolved_outdir.parent != resolved_approved:
         return False
-    official = (repository / "output" / "external_campaign_3d_w100").resolve(
-        strict=False
-    )
+    official = (repository / protected_campaign_relative).resolve(strict=False)
     if (
         resolved_outdir == official
         or official in resolved_outdir.parents
@@ -1004,13 +1020,28 @@ def _production_campaign_access(
     backend = str(config.placement.get("backend", "legacy_growth"))
     authorization = getattr(args, "authorization", None)
     repository = Path(__file__).resolve().parents[1]
-    official_root = (repository / "output" / "external_campaign_3d_w100").resolve(
-        strict=False
+    from .gate_e_authorization import (
+        OFFICIAL_CAMPAIGN_RELATIVE as LEGACY_OFFICIAL_CAMPAIGN_RELATIVE,
+        PRODUCTION_CONFIG_RELATIVE as LEGACY_PRODUCTION_CONFIG_RELATIVE,
+        PRODUCTION_CONFIG_SHA256 as LEGACY_PRODUCTION_CONFIG_SHA256,
     )
-    overlaps_official = (
-        outdir == official_root
-        or official_root in outdir.parents
-        or outdir in official_root.parents
+    from .irregular_campaign import (
+        CANARY_ROOT_RELATIVE as IRREGULAR_CANARY_ROOT_RELATIVE,
+        OFFICIAL_CAMPAIGN_RELATIVE as IRREGULAR_OFFICIAL_CAMPAIGN_RELATIVE,
+        PRODUCTION_CONFIG_RELATIVE as IRREGULAR_PRODUCTION_CONFIG_RELATIVE,
+        PRODUCTION_CONFIG_SHA256 as IRREGULAR_PRODUCTION_CONFIG_SHA256,
+    )
+
+    protected_roots = tuple(
+        repository.joinpath(*relative.parts).resolve(strict=False)
+        for relative in (
+            LEGACY_OFFICIAL_CAMPAIGN_RELATIVE,
+            IRREGULAR_OFFICIAL_CAMPAIGN_RELATIVE,
+        )
+    )
+    overlaps_official = any(
+        outdir == root or root in outdir.parents or outdir in root.parents
+        for root in protected_roots
     )
     if overlaps_official and (backend != "pybullet_sqp_exact" or authorization is None):
         raise ExternalPostprocessError(
@@ -1024,26 +1055,50 @@ def _production_campaign_access(
             )
         return None
 
-    from .gate_e_authorization import (
-        PRODUCTION_CONFIG_RELATIVE,
-        PRODUCTION_CONFIG_SHA256,
-    )
-
-    expected_config = repository.joinpath(*PRODUCTION_CONFIG_RELATIVE.parts)
     raw_config = Path(
         os.path.abspath(os.path.expanduser(os.fspath(args.config)))
     )
     supplied_config = raw_config.resolve(strict=False)
-    if (
-        supplied_config != expected_config
-        or raw_config.is_symlink()
-        or not supplied_config.is_file()
-        or hashlib.sha256(supplied_config.read_bytes()).hexdigest()
-        != PRODUCTION_CONFIG_SHA256
-    ):
+    supplied_sha256 = (
+        hashlib.sha256(supplied_config.read_bytes()).hexdigest()
+        if supplied_config.is_file() and not raw_config.is_symlink()
+        else None
+    )
+    profiles = (
+        {
+            "name": "legacy",
+            "config": repository.joinpath(*LEGACY_PRODUCTION_CONFIG_RELATIVE.parts),
+            "sha256": LEGACY_PRODUCTION_CONFIG_SHA256,
+            "official": LEGACY_OFFICIAL_CAMPAIGN_RELATIVE,
+            "canary": Path("output/packing_research/gate_e/cli_canaries"),
+            "authorization": True,
+        },
+        {
+            "name": "irregular",
+            "config": repository.joinpath(*IRREGULAR_PRODUCTION_CONFIG_RELATIVE.parts),
+            "sha256": IRREGULAR_PRODUCTION_CONFIG_SHA256,
+            "official": IRREGULAR_OFFICIAL_CAMPAIGN_RELATIVE,
+            "canary": Path(*IRREGULAR_CANARY_ROOT_RELATIVE.parts),
+            "authorization": False,
+        },
+    )
+    profile = next(
+        (
+            item
+            for item in profiles
+            if supplied_config == item["config"]
+            and supplied_sha256 == item["sha256"]
+        ),
+        None,
+    )
+    if profile is None:
         raise ExternalPostprocessError(
-            "pybullet_sqp_exact requiere la configuración productiva exacta y su SHA-256 aprobado"
+            "pybullet_sqp_exact requiere una configuración productiva registrada "
+            "y su SHA-256 aprobado"
         )
+    official_relative = profile["official"]
+    assert isinstance(official_relative, PurePosixPath)
+    official_root = repository.joinpath(*official_relative.parts).resolve(strict=False)
 
     if args.overwrite:
         raise ExternalPostprocessError(
@@ -1063,6 +1118,8 @@ def _production_campaign_access(
             requested_outdir=args.outdir,
             resolved_outdir=outdir,
             case_id=case_id,
+            approved_root_relative=profile["canary"],
+            protected_campaign_relative=Path(*official_relative.parts),
         )
     )
     if authorization is None:
@@ -1071,7 +1128,7 @@ def _production_campaign_access(
                 "Puerta E cerrada: pybullet_sqp_exact requiere --authorization "
                 "para selección múltiple/completa, --limit, salidas existentes "
                 "o --resume. Solo se permite un --case aislado en un outdir nuevo "
-                "output/packing_research/gate_e/cli_canaries/<case_id>_runNN."
+                f"{profile['canary']}/<case_id>_runNN."
             )
         return {
             "mode": "isolated_canary",
@@ -1079,6 +1136,12 @@ def _production_campaign_access(
             "protected_case_ids": [],
             "protected_case_rows": [],
         }
+
+    if profile["authorization"] is not True:
+        raise ExternalPostprocessError(
+            "La campaña irregular todavía no tiene autorización de Puerta E; "
+            "solo se permiten canarios aislados de Puerta A"
+        )
 
     expected_cases = tuple(expand_campaign(config))
     if (

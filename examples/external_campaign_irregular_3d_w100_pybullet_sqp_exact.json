@@ -1,0 +1,243 @@
+{
+  "dimension": 3,
+  "master_seed": 20260831,
+  "units": {
+    "length": "mm",
+    "force": "N",
+    "stress": "MPa"
+  },
+  "box": {
+    "Lx": 100,
+    "Ly": 200,
+    "Lz": 100
+  },
+  "materials": {
+    "matrix": {
+      "E": 35000,
+      "nu": 0.16,
+      "E_unit": "MPa",
+      "source_E": 35,
+      "source_unit": "GPa"
+    },
+    "aggregate": {
+      "E": 162000,
+      "nu": 0.17,
+      "E_unit": "MPa",
+      "source_E": 162,
+      "source_unit": "GPa"
+    }
+  },
+  "coarse_aggregate": {
+    "CA1": 0.3,
+    "CA2": 0.4,
+    "CA3": 0.5,
+    "CA4": 0.6
+  },
+  "elongated_particles": {
+    "enabled": false,
+    "definition": "L_over_D",
+    "threshold": 3,
+    "aspect_ratio_range": [
+      3.05,
+      4
+    ],
+    "basis": "particle_count",
+    "A1": 0,
+    "A2": 0,
+    "A3": 0
+  },
+  "gradations": {
+    "G1": [
+      {
+        "minimum_diameter": 50,
+        "maximum_diameter": 63,
+        "fraction": 0.05
+      },
+      {
+        "minimum_diameter": 25,
+        "maximum_diameter": 50,
+        "fraction": 0.4
+      },
+      {
+        "minimum_diameter": 12.5,
+        "maximum_diameter": 25,
+        "fraction": 0.35
+      },
+      {
+        "minimum_diameter": 4.75,
+        "maximum_diameter": 12.5,
+        "fraction": 0.2
+      }
+    ],
+    "G2": [
+      {
+        "minimum_diameter": 37.5,
+        "maximum_diameter": 50,
+        "fraction": 0.05
+      },
+      {
+        "minimum_diameter": 19,
+        "maximum_diameter": 37.5,
+        "fraction": 0.4
+      },
+      {
+        "minimum_diameter": 9.5,
+        "maximum_diameter": 19,
+        "fraction": 0.35
+      },
+      {
+        "minimum_diameter": 4.75,
+        "maximum_diameter": 9.5,
+        "fraction": 0.2
+      }
+    ],
+    "G3": [
+      {
+        "minimum_diameter": 25,
+        "maximum_diameter": 37.5,
+        "fraction": 0.05
+      },
+      {
+        "minimum_diameter": 19,
+        "maximum_diameter": 25,
+        "fraction": 0.35
+      },
+      {
+        "minimum_diameter": 12.5,
+        "maximum_diameter": 19,
+        "fraction": 0.35
+      },
+      {
+        "minimum_diameter": 9.5,
+        "maximum_diameter": 12.5,
+        "fraction": 0.18
+      },
+      {
+        "minimum_diameter": 4.75,
+        "maximum_diameter": 9.5,
+        "fraction": 0.07
+      }
+    ],
+    "G4": [
+      {
+        "minimum_diameter": 19,
+        "maximum_diameter": 25,
+        "fraction": 0.05
+      },
+      {
+        "minimum_diameter": 12.5,
+        "maximum_diameter": 19,
+        "fraction": 0.55
+      },
+      {
+        "minimum_diameter": 9.5,
+        "maximum_diameter": 12.5,
+        "fraction": 0.23
+      },
+      {
+        "minimum_diameter": 4.75,
+        "maximum_diameter": 9.5,
+        "fraction": 0.17
+      }
+    ]
+  },
+  "scenarios": [
+    {
+      "scenario_id": "S1",
+      "coarse_aggregate": "CA1",
+      "elongated_particles": "A2"
+    },
+    {
+      "scenario_id": "S2",
+      "coarse_aggregate": "CA2",
+      "elongated_particles": "A2"
+    },
+    {
+      "scenario_id": "S3",
+      "coarse_aggregate": "CA3",
+      "elongated_particles": "A2"
+    },
+    {
+      "scenario_id": "S4",
+      "coarse_aggregate": "CA4",
+      "elongated_particles": "A2"
+    },
+    {
+      "scenario_id": "S5",
+      "coarse_aggregate": "CA4",
+      "elongated_particles": "A1"
+    },
+    {
+      "scenario_id": "S6",
+      "coarse_aggregate": "CA4",
+      "elongated_particles": "A3"
+    }
+  ],
+  "replicates": 3,
+  "sampling_policy": "best_discrete",
+  "sampling_tolerance": 0.05,
+  "topology_profile": "single_matrix",
+  "boundary_conditions": {
+    "natural_mode": "nodal",
+    "default": {
+      "x": {
+        "value": 0,
+        "type": 2
+      },
+      "y": {
+        "value": 0,
+        "type": 2
+      },
+      "z": {
+        "value": 0,
+        "type": 2
+      }
+    },
+    "regions": []
+  },
+  "shape_generation": {
+    "face_count_range": [
+      5,
+      10
+    ],
+    "minimum_feature_size": 0.000001,
+    "radial_jitter": 0.28,
+    "regular_aspect_ratio_range": [
+      1,
+      1.35
+    ],
+    "minimum_irregularity": 0.12,
+    "minimum_parallel_angle_degrees": 4
+  },
+  "placement": {
+    "max_attempts_per_particle": 2000,
+    "max_restarts": 2,
+    "clearance": 0,
+    "tolerance": 1e-9,
+    "relaxation_steps": 5000,
+    "backend": "pybullet_sqp_exact",
+    "pybullet_sqp_exact": {
+      "blue_noise": {},
+      "pybullet": {},
+      "sqp": {},
+      "workers": {
+        "pybullet_python": "/home/useche/.venvs/delaunay-pybullet/bin/python",
+        "sqp_python": "/home/useche/.venvs/delaunay-sqp/bin/python"
+      }
+    }
+  },
+  "decisions": {
+    "D1": "explicit_Lz_mm=100",
+    "D2": "disabled_no_elongated_particles",
+    "D3": 1.35,
+    "D4": "equivalent_diameter_mm",
+    "D5": "single_matrix",
+    "D6": "node_id_0_loop_separator",
+    "D7": "signed_edge_and_face_ids_exported",
+    "D8": "nodal",
+    "D9": "provisional_all_dofs_natural_zero",
+    "D10": "normalize_fourth_rows_to_G4",
+    "D11": "72_cases_per_selected_dimension",
+    "D12": "best_discrete"
+  }
+}

@@ -699,6 +699,59 @@ def test_production_cli_allows_only_fresh_explicit_canary_before_sampling(
         cli_module.generate_campaign_command(args)
 
 
+def test_irregular_exact_backend_allows_only_gate_a_canary_until_new_authorization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = (
+        ROOT
+        / "examples/external_campaign_irregular_3d_w100_pybullet_sqp_exact.json"
+    )
+    parser = cli_module.build_parser()
+    outdir = (
+        ROOT
+        / "output/packing_research/irregular/gate_a/cli_canaries"
+        / "CA2_A2_G1_R01_run99"
+    )
+    assert not outdir.exists()
+    args = parser.parse_args(
+        [
+            "generate-campaign",
+            "--config",
+            str(config),
+            "--outdir",
+            str(outdir),
+            "--case",
+            "CA2_A2_G1_R01",
+        ]
+    )
+
+    class ReachedSampling(RuntimeError):
+        pass
+
+    monkeypatch.setattr(
+        cli_module,
+        "sample_case",
+        lambda *args: (_ for _ in ()).throw(ReachedSampling()),
+    )
+    with pytest.raises(ReachedSampling):
+        cli_module.generate_campaign_command(args)
+
+    full = parser.parse_args(
+        [
+            "generate-campaign",
+            "--config",
+            str(config),
+            "--outdir",
+            str(ROOT / "output/external_campaign_irregular_3d_w100"),
+            "--resume",
+            "--authorization",
+            str(ROOT / "not-issued.json"),
+        ]
+    )
+    with pytest.raises(cli_module.ExternalPostprocessError, match="irregular.*Puerta E"):
+        cli_module.generate_campaign_command(full)
+
+
 def test_isolated_canary_path_rejects_official_descendants_traversal_and_symlink(
     tmp_path: Path,
 ) -> None:

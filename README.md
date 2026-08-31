@@ -6,7 +6,7 @@
 
 Este repositorio genera geometrías y mallas reproducibles de agregados convexos
 dentro de una matriz continua. Incluye flujos 2D y 3D, campañas paramétricas de
-72 casos, control granulométrico, partículas regulares no alargadas, validación
+72 casos, control granulométrico, partículas convexas no alargadas e irregulares, validación
 geométrica independiente y exportación a archivos TXT orientados a simulación.
 
 El proyecto ofrece dos familias de trabajo:
@@ -35,11 +35,13 @@ cambios y [`SUPPORT.md`](SUPPORT.md) para elegir el canal adecuado.
 - Campaña canónica de 72 casos: 6 escenarios × 4 granulometrías × 3 réplicas.
 - Profundidad 3D configurable; el ejemplo `3d_w100` usa un dominio de
   `100 × 200 × 100 mm`.
-- Partículas regulares con `L/D` entre `1.0` y `1.35`; la configuración canónica
-  desactiva las partículas alargadas.
+- Partículas irregulares no alargadas con `L/D` entre `1.0` y `1.35`; la
+  configuración canónica desactiva las partículas alargadas.
 - Intervalo solicitado de 5–10 lados en 2D o caras en 3D para las formas
-  generadas directamente. El flujo que encoge celdas `.tess` conserva, por
-  diseño, la topología y el número de caras de cada celda de Neper.
+  generadas directamente, sin recurrir a prismas o polígonos regulares. Cada
+  forma supera además umbrales auditables de irregularidad y separación entre
+  lados o caras casi paralelos. El flujo que encoge celdas `.tess` conserva,
+  por diseño, la topología y el número de caras de cada celda de Neper.
 - Distribución espacial aleatoria validada frente a segregación por tamaño.
 - Detección de contactos mediante el teorema del eje separador (SAT), control de
   contención y validación independiente de todos los pares.
@@ -161,6 +163,46 @@ segundo plano, archivo PID, registro y comprobación previa de la autorización:
 bash scripts/run_external_campaign_3d_server.sh start
 bash scripts/run_external_campaign_3d_server.sh status
 ```
+
+## Campañas emparejadas de granos irregulares 2D y 3D
+
+Las configuraciones nuevas no sobrescriben las campañas históricas:
+
+- `examples/external_campaign_irregular_2d.json`;
+- `examples/external_campaign_irregular_3d_w100.json`;
+- `examples/external_campaign_irregular_3d_w100_pybullet_sqp_exact.json`.
+
+Las dos dimensiones comparten exactamente semilla maestra, materiales,
+granulometrías G1–G4, objetivos CA1–CA4, escenarios, réplicas, relación de
+aspecto y contrato geométrico. Cada una expande 72 casos. La única diferencia
+física del dominio es `Lz=100 mm` en 3D; el backend de colocación puede cambiar
+según la dimensión.
+
+El contrato irregular exige 5–10 lados/caras, `radial_jitter=0.28`, índice de
+irregularidad mínimo `0.12` y una separación mínima de `4°` entre lados no
+adyacentes o planos de cara. Estas condiciones se verifican otra vez después
+de la colocación y quedan registradas en `audit/validation_report.json`.
+
+Canario aislado 2D:
+
+```bash
+python -m external_postprocess.cli generate-campaign \
+  --config examples/external_campaign_irregular_2d.json \
+  --outdir output/packing_research/irregular/gate_a/2d_CA2_A2_G1_R01 \
+  --case CA2_A2_G1_R01 --no-previews
+```
+
+El canario 3D exacto solo se admite en una ruta nueva con el patrón sellado:
+
+```bash
+python -m external_postprocess.cli generate-campaign \
+  --config examples/external_campaign_irregular_3d_w100_pybullet_sqp_exact.json \
+  --outdir output/packing_research/irregular/gate_a/cli_canaries/CA2_A2_G1_R01_run01 \
+  --case CA2_A2_G1_R01 --no-previews
+```
+
+La campaña 3D completa permanece cerrada hasta emitir una autorización nueva
+para esta geometría; una autorización de la campaña histórica no es reutilizable.
 
 ## Modelo partícula-matriz y mallado con Gmsh
 

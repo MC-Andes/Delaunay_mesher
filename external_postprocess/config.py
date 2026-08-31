@@ -992,6 +992,8 @@ def _validated_shape_generation(
     allowed = required | {
         "vertex_count",
         "face_count_range",
+        "minimum_irregularity",
+        "minimum_parallel_angle_degrees",
         "regular_aspect_ratio_range",
     }
     _reject_unknown(value, allowed, "shape_generation")
@@ -1065,6 +1067,26 @@ def _validated_shape_generation(
         "radial_jitter": radial_jitter,
         "regular_aspect_ratio_range": (aspect_lower, aspect_upper),
     }
+    if "minimum_irregularity" in value:
+        minimum_irregularity = _finite_float(
+            value["minimum_irregularity"],
+            "shape_generation.minimum_irregularity",
+        )
+        if minimum_irregularity < 0.0:
+            raise ConfigError(
+                "shape_generation.minimum_irregularity must be non-negative"
+            )
+        result["minimum_irregularity"] = minimum_irregularity
+    if "minimum_parallel_angle_degrees" in value:
+        minimum_parallel_angle = _finite_float(
+            value["minimum_parallel_angle_degrees"],
+            "shape_generation.minimum_parallel_angle_degrees",
+        )
+        if not 0.0 <= minimum_parallel_angle < 90.0:
+            raise ConfigError(
+                "shape_generation.minimum_parallel_angle_degrees must be in [0, 90)"
+            )
+        result["minimum_parallel_angle_degrees"] = minimum_parallel_angle
     if vertex_count is not None:
         result["vertex_count"] = vertex_count
     else:

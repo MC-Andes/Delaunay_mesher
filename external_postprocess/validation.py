@@ -11,6 +11,11 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from .shape_generation import (
+    minimum_parallel_separation_degrees,
+    shape_irregularity_index,
+)
+
 
 class ValidationError(ValueError):
     """Indica que un caso generado no satisface una puerta de aceptación."""
@@ -152,6 +157,8 @@ def validate_geometry(
     measure_tolerance: float = 1.0e-8,
     overlap_tolerance: float = 1.0e-10,
     minimum_feature_size: float = 0.0,
+    minimum_irregularity: float = 0.0,
+    minimum_parallel_angle_degrees: float = 0.0,
 ) -> dict[str, Any]:
     """Valida medidas, formas, contención, solape y clases de aspecto."""
 
@@ -170,12 +177,23 @@ def validate_geometry(
         or face_count_range[1] < face_count_range[0]
     ):
         raise ValidationError("face_count_range debe contener dos enteros ordenados")
+    if not math.isfinite(minimum_irregularity) or minimum_irregularity < 0.0:
+        raise ValidationError("minimum_irregularity debe ser finito y no negativo")
+    if (
+        not math.isfinite(minimum_parallel_angle_degrees)
+        or not 0.0 <= minimum_parallel_angle_degrees < 90.0
+    ):
+        raise ValidationError(
+            "minimum_parallel_angle_degrees debe estar en [0, 90)"
+        )
     problems: list[str] = []
     measures: list[float] = []
     aspect_ratios: list[float] = []
     face_counts: list[int] = []
     minimum_edges: list[float] = []
     minimum_face_areas: list[float] = []
+    irregularities: list[float] = []
+    parallel_angles: list[float] = []
     for ordinal, particle in enumerate(particles, start=1):
         particle_id = int(_value(particle, "particle_id", ordinal))
         vertices = _vertices(particle)
@@ -194,6 +212,30 @@ def validate_geometry(
             continue
         if any(not math.isfinite(value) for point in vertices for value in point):
             problems.append(f"particle {particle_id}: coordenada no finita")
+        try:
+            irregularity = shape_irregularity_index(
+                np.asarray(vertices, dtype=float), facets
+            )
+            parallel_angle = minimum_parallel_separation_degrees(
+                np.asarray(vertices, dtype=float), facets
+            )
+        except ValueError as exc:
+            problems.append(
+                f"particle {particle_id}: diagnóstico de irregularidad inválido ({exc})"
+            )
+        else:
+            irregularities.append(irregularity)
+            parallel_angles.append(parallel_angle)
+            if irregularity + overlap_tolerance < minimum_irregularity:
+                problems.append(
+                    f"particle {particle_id}: irregularidad {irregularity:.8g} < "
+                    f"{minimum_irregularity:.8g}"
+                )
+            if parallel_angle + overlap_tolerance < minimum_parallel_angle_degrees:
+                problems.append(
+                    f"particle {particle_id}: separación angular mínima "
+                    f"{parallel_angle:.8g}° < {minimum_parallel_angle_degrees:.8g}°"
+                )
         for point in vertices:
             if any(value < -overlap_tolerance or value > domain[axis] + overlap_tolerance for axis, value in enumerate(point)):
                 problems.append(f"particle {particle_id}: sale del dominio")
@@ -330,6 +372,17 @@ def validate_geometry(
         "minimum_particle_face_count": min(face_counts, default=None),
         "maximum_particle_face_count": max(face_counts, default=None),
         "allowed_face_count_range": face_count_range,
+        "minimum_shape_irregularity": min(irregularities, default=None),
+        "mean_shape_irregularity": (
+            math.fsum(irregularities) / len(irregularities)
+            if irregularities
+            else None
+        ),
+        "required_minimum_irregularity": minimum_irregularity,
+        "minimum_parallel_separation_degrees": min(parallel_angles, default=None),
+        "required_minimum_parallel_angle_degrees": (
+            minimum_parallel_angle_degrees
+        ),
         "minimum_edge_length": min(minimum_edges, default=None),
         "minimum_face_area": min(minimum_face_areas, default=None),
         "minimum_face_equivalent_diameter": (
