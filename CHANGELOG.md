@@ -23,6 +23,12 @@ Los cambios notables se documentan aquí siguiendo
 - La generación directa produce exclusivamente polígonos y poliedros convexos
   irregulares de 5–10 lados/caras; las semillas históricas generan geometrías
   distintas y deben reproducirse desde su commit original.
+- El perfil 3D irregular opta por probar la semejanza uniforme `0.999` antes del
+  SQP prolongado y conserva procedencia explícita cuando el worker SQP no se
+  ejecuta mediante `sqp_worker_executed`, incluido el cortocircuito histórico
+  `already_separated`. El valor predeterminado histórico sigue siendo `full_scale_first`;
+  la identidad observable del backend pasa a `pybullet_sqp_exact/2` y exige una
+  autorización nueva, sin alterar evidencia histórica.
 
 ### Removed
 

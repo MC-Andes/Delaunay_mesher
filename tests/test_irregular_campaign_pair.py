@@ -77,7 +77,14 @@ def test_exact_3d_config_is_only_a_backend_derivative():
     assert placement == canonical["placement"]
     production["placement"] = placement
     assert production == canonical
-    assert set(exact) == {"blue_noise", "pybullet", "sqp", "workers"}
+    assert set(exact) == {
+        "blue_noise",
+        "pybullet",
+        "sqp",
+        "terminal_scale_policy",
+        "workers",
+    }
+    assert exact["terminal_scale_policy"] == "prefer_relaxed_0.999"
     assert hashlib.sha256(CONFIG_3D_EXACT.read_bytes()).hexdigest() == (
         PRODUCTION_CONFIG_SHA256
     )

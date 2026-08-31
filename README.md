@@ -143,6 +143,10 @@ cuartiles de tamaño y octantes, ocupación y variación volumétrica de la mall
 productivo alternativo. PyBullet efectúa una relajación rígida, SQP pule la red
 de contactos y SAT exacto decide la aceptación. Las dependencias opcionales se
 ejecutan en intérpretes aislados indicados en `placement.pybullet_sqp_exact.workers`.
+La política predeterminada sigue siendo `terminal_scale_policy=full_scale_first`:
+agota SQP/exacto a escala `1.0` antes de considerar la única relajación aprobada
+`0.999`. El backend registra este contrato observable como
+`pybullet_sqp_exact/2`.
 
 Este motor trabaja con cierre seguro: una campaña completa o reanudada exige
 una autorización válida de puerta E y métricas finales de contacto exactamente
@@ -224,6 +228,14 @@ bash scripts/run_irregular_campaign_3d_server.sh status
 La autorización queda ligada byte a byte a los dos canarios, la configuración,
 el código, el launcher y los workers. No sirve para la campaña histórica ni
 acepta selecciones parciales, `--limit`, `--overwrite` o una salida distinta.
+Solo este perfil irregular opta explícitamente por
+`terminal_scale_policy=prefer_relaxed_0.999`: después de PyBullet prueba una vez
+la semejanza uniforme `0.999` y omite SQP únicamente si ya obtiene las cuatro
+métricas terminales exactamente nulas, SAT independiente válido y auditoría de
+semejanza válida. La evidencia conserva `sqp=null`, versiones SQP ejecutadas en
+`null`, `full_scale_solver_attempted=false` y `sqp_worker_executed=false`; el worker configurado se sigue
+sondeando para ligar el entorno y permitir el fallback completo si falla el
+intento temprano.
 La campaña 2D completa usa su configuración propia y una salida separada. Al
 terminar ambas, `scripts/audit_irregular_campaign_pair.py` exige 72/72 válidos
 por dimensión, hashes de terminación íntegros, fracciones dentro de tolerancia

@@ -19,10 +19,32 @@ anterior.
 
 ## Tolerancias y fallback
 
-El backend productivo acepta únicamente escala lineal 1.0 o el fallback uniforme
-0.999 después de agotar escala completa. En ambos casos las métricas terminales
-de contacto y penetración deben ser exactamente cero y la validación SAT
-independiente debe ser válida.
+El backend productivo acepta únicamente escala lineal 1.0 o la semejanza
+uniforme 0.999. La política predeterminada histórica
+`terminal_scale_policy=full_scale_first` conserva el orden anterior: agota la
+secuencia SQP/exacta a escala completa y solo después prueba 0.999. La política
+`prefer_relaxed_0.999` es optativa y está declarada exclusivamente por
+`external_campaign_irregular_3d_w100_pybullet_sqp_exact.json`: prueba 0.999 una
+vez después de PyBullet y, si no queda ningún contacto, puede evitar el SQP
+prolongado. Si ese intento falla, ejecuta sin cambios la secuencia histórica.
+
+En ambos órdenes, la aceptación de 0.999 exige las cuatro métricas terminales
+exactamente iguales a cero, SAT independiente de todos los pares y auditoría de
+identidad, pose, facetas y semejanza uniforme. Una ruta temprana aceptada
+declara honestamente `full_scale_solver_attempted=false`, `sqp=null`, lista OSQP
+vacía, `sqp_worker_executed=false` y campos de versión del worker SQP ejecutado
+en `null`; el sondeo activo
+del worker configurado sigue formando parte de la autorización. Este cambio de
+orden observable incrementa la identidad del algoritmo a
+`pybullet_sqp_exact/2` e invalida criptográficamente autorizaciones anteriores,
+sin modificar sus artefactos históricos.
+
+`full_scale_solver_attempted` registra la entrada al flujo a escala completa y
+no finge por sí solo una invocación QP. El campo separado
+`sqp_worker_executed` solo puede ser falso en ese flujo cuando PyBullet ya dejó
+las cuatro métricas en cero y SQP documenta el cortocircuito
+`already_separated`; en ese caso la lista OSQP permanece vacía y las versiones
+del worker ejecutado son `null`.
 
 ## Contrato de forma exclusivamente irregular
 
@@ -58,3 +80,6 @@ expansión produce los mismos 72 identificadores y semillas en cada dimensión.
 La evidencia 3D solo es aceptable con `pybullet_sqp_exact`, escala `1.0` o
 `0.999`, y valores exactamente cero para contactos partícula-partícula,
 contactos de pared, suma de penetraciones al cuadrado y penetración máxima.
+Los auditores contrastan además la política, el indicador de ejecución y la
+procedencia condicional del worker SQP; no convierten una etapa omitida en una
+etapa supuestamente ejecutada.

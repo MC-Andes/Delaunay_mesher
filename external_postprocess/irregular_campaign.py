@@ -9,7 +9,7 @@ PRODUCTION_CONFIG_RELATIVE = PurePosixPath(
     "examples/external_campaign_irregular_3d_w100_pybullet_sqp_exact.json"
 )
 PRODUCTION_CONFIG_SHA256 = (
-    "4e8a83652271b789a6f336d810c0ff47ba4d819f45a785480ec6f262c5ac5e8e"
+    "15352354c70f7faff7b54a968209bdd2669a325f1c399789f7a54a335c2e9519"
 )
 OFFICIAL_CAMPAIGN_RELATIVE = PurePosixPath(
     "output/external_campaign_irregular_3d_w100"

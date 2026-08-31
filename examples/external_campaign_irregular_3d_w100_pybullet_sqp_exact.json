@@ -218,6 +218,7 @@
     "relaxation_steps": 5000,
     "backend": "pybullet_sqp_exact",
     "pybullet_sqp_exact": {
+      "terminal_scale_policy": "prefer_relaxed_0.999",
       "blue_noise": {},
       "pybullet": {},
       "sqp": {},

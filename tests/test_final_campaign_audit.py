@@ -189,6 +189,7 @@ def test_new_case_completion_tree_and_exact_zero_contract(
         path.write_text(f"fixture:{relative}\n", encoding="utf-8")
     placement = {
         "backend": module.BACKEND,
+        "algorithm_version": "pybullet_sqp_exact/2",
         "success": True,
         "final_uniform_scale": 1.0,
         "contact_count": 0,
@@ -197,8 +198,27 @@ def test_new_case_completion_tree_and_exact_zero_contract(
         "maximum_penetration": 0.0,
         "independent_validation": {"valid": True},
         "identity_and_shape": {"valid": True, "uniform_scale": 1.0},
+        "terminal_scale_policy": "full_scale_first",
+        "full_scale_solver_attempted": True,
         "full_scale_solver_succeeded": True,
+        "sqp_worker_executed": True,
         "uniform_scale_relaxation": None,
+        "sqp_exact": {
+            "terminal_scale_policy": "full_scale_first",
+            "full_scale_solver_attempted": True,
+            "full_scale_solver_succeeded": True,
+            "sqp_worker_executed": True,
+            "final_uniform_scale": 1.0,
+            "uniform_scale_relaxation": None,
+            "uniform_scale_relaxation_attempts": [],
+            "sqp": {"solver_reports": [{"solver_version": "1.0.4"}]},
+        },
+        "versions": {
+            "osqp": ["1.0.4"],
+            "sqp_worker_python": "3.12.3",
+            "sqp_worker_executable": "/opt/packing/sqp/bin/python",
+            "sqp_numpy": "2.0.2",
+        },
     }
     _write_json(audit / "placement_report.json", placement)
     validation = {

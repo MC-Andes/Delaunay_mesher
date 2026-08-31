@@ -30,6 +30,39 @@ from external_postprocess.irregular_gate_e_authorization import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
+_DELETE = object()
+
+
+def _relaxed_scale_evidence() -> dict[str, object]:
+    return {
+        "attempted": True,
+        "success": True,
+        "uniform_scale": 0.999,
+        "final_metrics": {
+            "contact_count": 0,
+            "wall_contact_count": 0,
+            "sum_delta_squared": 0.0,
+            "maximum_penetration": 0.0,
+        },
+        "independent_validation": {"valid": True},
+        "uniform_scale_audit": {"valid": True},
+    }
+
+
+def _failed_relaxed_scale_evidence() -> dict[str, object]:
+    return {
+        "attempted": True,
+        "success": False,
+        "uniform_scale": 0.999,
+        "final_metrics": {
+            "contact_count": 1,
+            "wall_contact_count": 0,
+            "sum_delta_squared": 1.0,
+            "maximum_penetration": 1.0,
+        },
+        "independent_validation": {"valid": False},
+        "uniform_scale_audit": {"valid": True},
+    }
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -67,13 +100,21 @@ def _fake_probe() -> dict[str, object]:
 
 
 def _fixture_repository(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    early_relaxed: bool = False,
+    late_relaxed: bool = False,
 ) -> dict[str, Path]:
+    assert not (early_relaxed and late_relaxed)
     repository = tmp_path / "repository"
     config_path = repository.joinpath(*PRODUCTION_CONFIG_RELATIVE.parts)
     config_path.parent.mkdir(parents=True)
     shutil.copyfile(
         ROOT.joinpath(*PRODUCTION_CONFIG_RELATIVE.parts), config_path
+    )
+    monkeypatch.setattr(
+        authorization_module, "PRODUCTION_CONFIG_SHA256", _sha256(config_path)
     )
     launcher = repository.joinpath(*LAUNCHER_RELATIVE.parts)
     launcher.parent.mkdir(parents=True)
@@ -88,6 +129,7 @@ def _fixture_repository(
         run_root = repository.joinpath(*CANARY_ROOT_RELATIVE.parts) / run_id
         case_root = run_root / "cases" / case_id
         audit = case_root / "audit"
+        final_scale = 0.999 if early_relaxed or late_relaxed else 1.0
         row = {
             "case_id": case_id,
             "status": "ok",
@@ -100,7 +142,7 @@ def _fixture_repository(
                 config.coarse_aggregate[case.coarse_aggregate_code]
             ),
             "placement_backend": "pybullet_sqp_exact",
-            "final_uniform_scale": "1.0",
+            "final_uniform_scale": str(final_scale),
             "contact_count": "0",
             "wall_contact_count": "0",
             "sum_delta_squared": "0.0",
@@ -125,14 +167,78 @@ def _fixture_repository(
                 "minimum_radial_separation_ratio": 0.003,
             },
         }
+        relaxation = (
+            _relaxed_scale_evidence()
+            if early_relaxed or late_relaxed
+            else None
+        )
         placement = {
+            "algorithm_version": "pybullet_sqp_exact/2",
             "backend": "pybullet_sqp_exact",
-            "final_uniform_scale": 1.0,
+            "final_uniform_scale": final_scale,
+            "full_scale_solver_attempted": not early_relaxed,
+            "full_scale_solver_succeeded": not early_relaxed and not late_relaxed,
+            "sqp_worker_executed": not early_relaxed,
+            "terminal_scale_policy": "prefer_relaxed_0.999",
+            "uniform_scale_relaxation": relaxation,
             "contact_count": 0,
             "wall_contact_count": 0,
             "sum_delta_squared": 0.0,
             "maximum_penetration": 0.0,
+            "independent_validation": {"valid": True},
+            "sqp_exact": {
+                "sqp": (
+                    None
+                    if early_relaxed
+                    else {"solver_reports": [{"solver_version": "1.1.0"}]}
+                ),
+                "exact_handoff": None,
+                "post_exact_sqp": None,
+                "final_exact": None,
+                "continuation_stages": [],
+                "uniform_scale_relaxation": relaxation,
+                "uniform_scale_relaxation_attempts": (
+                    [
+                        {
+                            "attempt_order": "before_full_scale_sqp",
+                            "accepted": True,
+                            "evidence": relaxation,
+                        }
+                    ]
+                    if early_relaxed
+                    else (
+                        [
+                            {
+                                "attempt_order": "before_full_scale_sqp",
+                                "accepted": False,
+                                "evidence": _failed_relaxed_scale_evidence(),
+                            },
+                            {
+                                "attempt_order": "after_full_scale_solver_exhaustion",
+                                "accepted": True,
+                                "evidence": relaxation,
+                            },
+                        ]
+                        if late_relaxed
+                        else [
+                        {
+                            "attempt_order": "before_full_scale_sqp",
+                            "accepted": False,
+                            "evidence": _failed_relaxed_scale_evidence(),
+                        }
+                        ]
+                    )
+                ),
+                "final_uniform_scale": final_scale,
+                "full_scale_solver_attempted": not early_relaxed,
+                "full_scale_solver_succeeded": (
+                    not early_relaxed and not late_relaxed
+                ),
+                "sqp_worker_executed": not early_relaxed,
+                "terminal_scale_policy": "prefer_relaxed_0.999",
+            },
             "versions": {
+                "osqp": [] if early_relaxed else ["1.1.0"],
                 "controller_python": probe["controller"]["python"],
                 "controller_executable": probe["controller"]["executable"],
                 "numpy": probe["controller"]["numpy"],
@@ -142,9 +248,13 @@ def _fixture_repository(
                 "pybullet_api_version": probe["pybullet"][
                     "pybullet_api_version"
                 ],
-                "sqp_worker_python": probe["sqp"]["worker_python"],
-                "sqp_worker_executable": probe["sqp"]["worker_executable"],
-                "sqp_numpy": probe["sqp"]["numpy"],
+                "sqp_worker_python": (
+                    None if early_relaxed else probe["sqp"]["worker_python"]
+                ),
+                "sqp_worker_executable": (
+                    None if early_relaxed else probe["sqp"]["worker_executable"]
+                ),
+                "sqp_numpy": None if early_relaxed else probe["sqp"]["numpy"],
             },
         }
         resolved = json.loads(json.dumps(config.to_dict()))
@@ -200,6 +310,38 @@ def _fixture_repository(
         "authorization": repository.joinpath(*AUTHORIZATION_RELATIVE.parts),
         "campaign": repository.joinpath(*OFFICIAL_CAMPAIGN_RELATIVE.parts),
     }
+
+
+def _mutate_first_placement(
+    paths: dict[str, Path], path: tuple[str, ...], value: object
+) -> None:
+    run_id = EXPECTED_GATE_A_RUNS[0]
+    case_id = run_id.rsplit("_run", 1)[0]
+    audit = (
+        paths["repository"].joinpath(*CANARY_ROOT_RELATIVE.parts)
+        / run_id
+        / "cases"
+        / case_id
+        / "audit"
+    )
+    placement_path = audit / "placement_report.json"
+    placement = json.loads(placement_path.read_text(encoding="utf-8"))
+    target = placement
+    for key in path[:-1]:
+        target = target[key]
+    if value is _DELETE:
+        target.pop(path[-1], None)
+    else:
+        target[path[-1]] = value
+    if path[:2] == ("sqp_exact", "uniform_scale_relaxation"):
+        placement["uniform_scale_relaxation"] = placement["sqp_exact"].get(
+            "uniform_scale_relaxation"
+        )
+    _write_json(placement_path, placement)
+    completion_path = audit / "completion_record.json"
+    completion = json.loads(completion_path.read_text(encoding="utf-8"))
+    completion["files"]["audit/placement_report.json"] = _sha256(placement_path)
+    _write_json(completion_path, completion)
 
 
 def test_irregular_authorization_is_atomic_profile_specific_and_read_only(
@@ -283,6 +425,392 @@ def test_irregular_authorization_rejects_terminal_metric_or_scale(
         writer = csv.DictWriter(handle, fieldnames=tuple(row))
         writer.writeheader()
         writer.writerow(row)
+
+    with pytest.raises(IrregularGateEAuthorizationError):
+        issue_irregular_gate_e_authorization(repository_root=paths["repository"])
+
+
+def test_irregular_authorization_accepts_early_relaxed_route_without_forging_sqp_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _fixture_repository(tmp_path, monkeypatch, early_relaxed=True)
+
+    issued = issue_irregular_gate_e_authorization(
+        repository_root=paths["repository"]
+    )
+
+    evidence = issued["evidence"]["gate_a_canaries"]
+    assert evidence["worker_probe"]["sqp"]["worker_executable"] == "/test/sqp"
+    assert [run["final_uniform_scale"] for run in evidence["runs"]] == [
+        0.999,
+        0.999,
+    ]
+    for run_id in EXPECTED_GATE_A_RUNS:
+        case_id = run_id.rsplit("_run", 1)[0]
+        placement = json.loads(
+            (
+                paths["repository"].joinpath(*CANARY_ROOT_RELATIVE.parts)
+                / run_id
+                / "cases"
+                / case_id
+                / "audit/placement_report.json"
+            ).read_text(encoding="utf-8")
+        )
+        assert placement["sqp_exact"]["full_scale_solver_attempted"] is False
+        assert placement["sqp_exact"]["sqp"] is None
+        assert placement["versions"]["sqp_worker_python"] is None
+        assert placement["versions"]["sqp_worker_executable"] is None
+        assert placement["versions"]["sqp_numpy"] is None
+
+
+def test_irregular_authorization_accepts_late_relaxed_fallback_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _fixture_repository(tmp_path, monkeypatch, late_relaxed=True)
+
+    issued = issue_irregular_gate_e_authorization(
+        repository_root=paths["repository"]
+    )
+
+    assert [
+        run["final_uniform_scale"]
+        for run in issued["evidence"]["gate_a_canaries"]["runs"]
+    ] == [0.999, 0.999]
+
+
+@pytest.mark.parametrize("late_relaxed", (False, True))
+@pytest.mark.parametrize(
+    "attempts",
+    (
+        _DELETE,
+        [],
+        [
+            {
+                "attempt_order": "before_full_scale_sqp",
+                "accepted": True,
+                "evidence": _relaxed_scale_evidence(),
+            }
+        ],
+    ),
+)
+def test_irregular_authorization_rejects_incomplete_full_scale_attempt_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    late_relaxed: bool,
+    attempts: object,
+) -> None:
+    paths = _fixture_repository(
+        tmp_path, monkeypatch, late_relaxed=late_relaxed
+    )
+    _mutate_first_placement(
+        paths,
+        ("sqp_exact", "uniform_scale_relaxation_attempts"),
+        attempts,
+    )
+
+    with pytest.raises(IrregularGateEAuthorizationError):
+        issue_irregular_gate_e_authorization(
+            repository_root=paths["repository"]
+        )
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    (
+        pytest.param(("algorithm_version",), _DELETE, id="algorithm-version-missing"),
+        pytest.param(
+            ("algorithm_version",),
+            "pybullet_sqp_exact/1",
+            id="algorithm-version-old",
+        ),
+        pytest.param(
+            ("full_scale_solver_attempted",),
+            _DELETE,
+            id="top-level-attempt-flag-missing",
+        ),
+        pytest.param(
+            ("full_scale_solver_attempted",),
+            True,
+            id="top-level-attempt-flag-forged",
+        ),
+        pytest.param(
+            ("sqp_exact", "full_scale_solver_attempted"),
+            _DELETE,
+            id="attempt-flag-missing",
+        ),
+        pytest.param(
+            ("sqp_exact", "full_scale_solver_attempted"),
+            True,
+            id="attempt-flag-forged",
+        ),
+        pytest.param(
+            ("sqp_worker_executed",),
+            True,
+            id="top-level-worker-executed-forged",
+        ),
+        pytest.param(
+            ("sqp_exact", "sqp_worker_executed"),
+            True,
+            id="worker-executed-forged",
+        ),
+        pytest.param(
+            ("terminal_scale_policy",),
+            _DELETE,
+            id="top-level-policy-missing",
+        ),
+        pytest.param(
+            ("terminal_scale_policy",),
+            "full_scale_first",
+            id="top-level-policy-wrong",
+        ),
+        pytest.param(
+            ("sqp_exact", "terminal_scale_policy"),
+            _DELETE,
+            id="policy-missing",
+        ),
+        pytest.param(
+            ("sqp_exact", "terminal_scale_policy"),
+            "full_scale_first",
+            id="policy-wrong",
+        ),
+        pytest.param(("sqp_exact", "sqp"), _DELETE, id="sqp-report-missing"),
+        pytest.param(("sqp_exact", "sqp"), {}, id="sqp-report-forged"),
+        pytest.param(
+            ("sqp_exact", "final_uniform_scale"), 1.0, id="finish-scale-wrong"
+        ),
+        pytest.param(
+            ("sqp_exact", "uniform_scale_relaxation"),
+            _DELETE,
+            id="relaxation-missing",
+        ),
+        pytest.param(
+            ("sqp_exact", "uniform_scale_relaxation", "success"),
+            False,
+            id="relaxation-failed",
+        ),
+        pytest.param(
+            ("sqp_exact", "uniform_scale_relaxation", "attempted"),
+            _DELETE,
+            id="relaxation-attempted-missing",
+        ),
+        pytest.param(
+            ("sqp_exact", "uniform_scale_relaxation", "attempted"),
+            False,
+            id="relaxation-attempted-false",
+        ),
+        pytest.param(
+            ("sqp_exact", "uniform_scale_relaxation", "uniform_scale"),
+            1.0,
+            id="relaxation-scale-wrong",
+        ),
+        pytest.param(
+            (
+                "sqp_exact",
+                "uniform_scale_relaxation",
+                "independent_validation",
+            ),
+            _DELETE,
+            id="relaxation-sat-missing",
+        ),
+        pytest.param(
+            (
+                "sqp_exact",
+                "uniform_scale_relaxation",
+                "independent_validation",
+                "valid",
+            ),
+            False,
+            id="relaxation-sat-failed",
+        ),
+        pytest.param(
+            (
+                "sqp_exact",
+                "uniform_scale_relaxation",
+                "uniform_scale_audit",
+            ),
+            _DELETE,
+            id="scale-audit-missing",
+        ),
+        pytest.param(
+            (
+                "sqp_exact",
+                "uniform_scale_relaxation",
+                "uniform_scale_audit",
+                "valid",
+            ),
+            False,
+            id="scale-audit-failed",
+        ),
+        pytest.param(
+            (
+                "sqp_exact",
+                "uniform_scale_relaxation",
+                "final_metrics",
+                "contact_count",
+            ),
+            _DELETE,
+            id="contact-count-missing",
+        ),
+        pytest.param(
+            (
+                "sqp_exact",
+                "uniform_scale_relaxation",
+                "final_metrics",
+                "contact_count",
+            ),
+            1,
+            id="contact-count-nonzero",
+        ),
+        pytest.param(
+            (
+                "sqp_exact",
+                "uniform_scale_relaxation",
+                "final_metrics",
+                "wall_contact_count",
+            ),
+            _DELETE,
+            id="wall-contact-count-missing",
+        ),
+        pytest.param(
+            (
+                "sqp_exact",
+                "uniform_scale_relaxation",
+                "final_metrics",
+                "wall_contact_count",
+            ),
+            1,
+            id="wall-contact-count-nonzero",
+        ),
+        pytest.param(
+            (
+                "sqp_exact",
+                "uniform_scale_relaxation",
+                "final_metrics",
+                "sum_delta_squared",
+            ),
+            _DELETE,
+            id="sum-delta-squared-missing",
+        ),
+        pytest.param(
+            (
+                "sqp_exact",
+                "uniform_scale_relaxation",
+                "final_metrics",
+                "sum_delta_squared",
+            ),
+            1.0,
+            id="sum-delta-squared-nonzero",
+        ),
+        pytest.param(
+            (
+                "sqp_exact",
+                "uniform_scale_relaxation",
+                "final_metrics",
+                "maximum_penetration",
+            ),
+            _DELETE,
+            id="maximum-penetration-missing",
+        ),
+        pytest.param(
+            (
+                "sqp_exact",
+                "uniform_scale_relaxation",
+                "final_metrics",
+                "maximum_penetration",
+            ),
+            1.0,
+            id="maximum-penetration-nonzero",
+        ),
+        pytest.param(
+            ("sqp_exact", "uniform_scale_relaxation_attempts"),
+            _DELETE,
+            id="relaxation-attempts-missing",
+        ),
+        pytest.param(
+            ("sqp_exact", "uniform_scale_relaxation_attempts"),
+            [],
+            id="relaxation-attempts-empty",
+        ),
+        pytest.param(
+            ("sqp_exact", "uniform_scale_relaxation_attempts"),
+            [
+                {
+                    "attempt_order": "after_full_scale_solver_exhaustion",
+                    "accepted": True,
+                    "evidence": _relaxed_scale_evidence(),
+                }
+            ],
+            id="relaxation-attempt-order-wrong",
+        ),
+        pytest.param(
+            ("sqp_exact", "uniform_scale_relaxation_attempts"),
+            [
+                {
+                    "attempt_order": "before_full_scale_sqp",
+                    "accepted": False,
+                    "evidence": _relaxed_scale_evidence(),
+                }
+            ],
+            id="relaxation-attempt-rejected",
+        ),
+        pytest.param(
+            ("sqp_exact", "uniform_scale_relaxation_attempts"),
+            [
+                {
+                    "attempt_order": "before_full_scale_sqp",
+                    "accepted": True,
+                    "evidence": None,
+                }
+            ],
+            id="relaxation-attempt-evidence-missing",
+        ),
+        pytest.param(
+            ("independent_validation",), _DELETE, id="terminal-sat-missing"
+        ),
+        pytest.param(
+            ("independent_validation", "valid"),
+            False,
+            id="terminal-sat-failed",
+        ),
+        pytest.param(
+            ("versions", "sqp_worker_python"),
+            _DELETE,
+            id="sqp-python-version-missing",
+        ),
+        pytest.param(
+            ("versions", "sqp_worker_python"),
+            "3.12.3",
+            id="sqp-python-version-forged",
+        ),
+        pytest.param(
+            ("versions", "sqp_worker_executable"),
+            _DELETE,
+            id="sqp-executable-version-missing",
+        ),
+        pytest.param(
+            ("versions", "sqp_worker_executable"),
+            "/test/sqp",
+            id="sqp-executable-forged",
+        ),
+        pytest.param(
+            ("versions", "sqp_numpy"), _DELETE, id="sqp-numpy-version-missing"
+        ),
+        pytest.param(
+            ("versions", "sqp_numpy"), "2.5.2", id="sqp-numpy-forged"
+        ),
+        pytest.param(
+            ("versions", "osqp"), ["1.1.0"], id="osqp-version-forged"
+        ),
+    ),
+)
+def test_irregular_authorization_rejects_invalid_early_relaxed_provenance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path: tuple[str, ...],
+    value: object,
+) -> None:
+    paths = _fixture_repository(tmp_path, monkeypatch, early_relaxed=True)
+    _mutate_first_placement(paths, path, value)
 
     with pytest.raises(IrregularGateEAuthorizationError):
         issue_irregular_gate_e_authorization(repository_root=paths["repository"])

@@ -25,6 +25,7 @@ from .campaign_protection import (
     verify_campaign_inventory,
 )
 from .config import load_config
+from .packing.pybullet_sqp_exact import BACKEND_ALGORITHM_VERSION
 
 
 FORMAT_VERSION = 1
@@ -480,7 +481,7 @@ def _gate_e_dependency_binding(report: Mapping[str, Any]) -> dict[str, Any]:
             for entry in runs
         },
         "backend_format_version": 1,
-        "backend_algorithm_version": "pybullet_sqp_exact/1",
+        "backend_algorithm_version": BACKEND_ALGORITHM_VERSION,
     }
 
 

@@ -36,6 +36,10 @@ from .config import (
 from .export_2d import write_2d
 from .export_3d import write_3d
 from .placement import PlacementError, PlacementSettings, place_shapes
+from .packing.sqp_exact_finish import (
+    relaxation_attempt_history_valid,
+    sqp_worker_provenance_valid,
+)
 from .preview import write_previews
 from .roundtrip import read_2d, read_3d, validate_roundtrip
 from .shape_generation import (
@@ -338,6 +342,10 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
             "no es un mapping"
         )
     failures: list[str] = []
+    if report.get("backend") != "pybullet_sqp_exact":
+        failures.append("backend no es pybullet_sqp_exact")
+    if report.get("algorithm_version") != "pybullet_sqp_exact/2":
+        failures.append("algorithm_version no es pybullet_sqp_exact/2")
     if report.get("success") is not True:
         failures.append("success no es true")
 
@@ -376,10 +384,30 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
             failures.append("identity_and_shape.uniform_scale no coincide")
 
     full_scale_succeeded = report.get("full_scale_solver_succeeded")
+    full_scale_attempted = report.get("full_scale_solver_attempted")
+    sqp_worker_executed = report.get("sqp_worker_executed")
+    terminal_scale_policy = report.get("terminal_scale_policy")
     relaxation = report.get("uniform_scale_relaxation")
+    if terminal_scale_policy not in (
+        "full_scale_first",
+        "prefer_relaxed_0.999",
+    ):
+        failures.append("terminal_scale_policy no es una política aprobada")
+    if full_scale_attempted not in (True, False):
+        failures.append("full_scale_solver_attempted no es booleano")
+    if sqp_worker_executed not in (True, False):
+        failures.append("sqp_worker_executed no es booleano")
+    if terminal_scale_policy == "full_scale_first" and full_scale_attempted is not True:
+        failures.append("full_scale_first debe ejecutar el solucionador a escala 1")
+    if full_scale_attempted is False and (
+        terminal_scale_policy != "prefer_relaxed_0.999" or scale != 0.999
+    ):
+        failures.append("solo la ruta temprana 0.999 puede omitir el SQP")
     if scale == 1.0:
         if full_scale_succeeded is not True:
             failures.append("full_scale_solver_succeeded no es true a escala 1")
+        if full_scale_attempted is not True:
+            failures.append("escala 1 no demuestra ejecución del solucionador")
         if relaxation is not None:
             failures.append("escala 1 no debe declarar relajación uniforme")
     elif scale == 0.999:
@@ -419,6 +447,7 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
             failures.append("full_scale_solver_succeeded no es false a escala 0.999")
         if not (
             isinstance(relaxation, Mapping)
+            and relaxation.get("attempted") is True
             and relaxation.get("success") is True
             and relaxation.get("uniform_scale") == 0.999
             and relaxed_zero
@@ -428,6 +457,65 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
             and relaxed_audit.get("valid") is True
         ):
             failures.append("evidencia de relajación uniforme 0.999 inválida")
+
+    finish_report = report.get("sqp_exact")
+    versions = report.get("versions")
+    if not isinstance(finish_report, Mapping):
+        failures.append("sqp_exact no contiene el reporte de terminación")
+    else:
+        if finish_report.get("final_uniform_scale") != scale:
+            failures.append("sqp_exact difiere sobre la escala final")
+        if finish_report.get("full_scale_solver_succeeded") is not full_scale_succeeded:
+            failures.append("sqp_exact difiere sobre el éxito a escala completa")
+        if finish_report.get("uniform_scale_relaxation") != relaxation:
+            failures.append("sqp_exact difiere sobre la relajación uniforme")
+        if finish_report.get("full_scale_solver_attempted") is not full_scale_attempted:
+            failures.append("sqp_exact difiere sobre la ejecución del solucionador")
+        if finish_report.get("sqp_worker_executed") is not sqp_worker_executed:
+            failures.append("sqp_exact difiere sobre la ejecución real del worker SQP")
+        if finish_report.get("terminal_scale_policy") != terminal_scale_policy:
+            failures.append("sqp_exact difiere sobre la política de escala")
+        if not sqp_worker_provenance_valid(finish_report):
+            failures.append("procedencia de ejecución del worker SQP inválida")
+        if full_scale_attempted is False:
+            if any(
+                finish_report.get(name) is not None
+                for name in ("sqp", "exact_handoff", "post_exact_sqp", "final_exact")
+            ):
+                failures.append("la ruta temprana declara etapas SQP no ejecutadas")
+            if finish_report.get("continuation_stages") != []:
+                failures.append("la ruta temprana declara continuaciones SQP")
+        elif not isinstance(finish_report.get("sqp"), Mapping):
+            failures.append("la ruta completa no contiene evidencia SQP")
+
+        if not relaxation_attempt_history_valid(finish_report):
+            failures.append("historial de intentos 0.999 incompleto o incoherente")
+
+    if not isinstance(versions, Mapping):
+        failures.append("versions no contiene procedencia de workers")
+    elif sqp_worker_executed is False:
+        if versions.get("osqp") != [] or any(
+            versions.get(name) is not None
+            for name in (
+                "sqp_worker_python",
+                "sqp_worker_executable",
+                "sqp_numpy",
+            )
+        ):
+            failures.append("el reporte finge versiones de un worker SQP no ejecutado")
+    elif (
+        not isinstance(versions.get("osqp"), list)
+        or not versions["osqp"]
+        or any(
+            not isinstance(versions.get(name), str) or not versions[name].strip()
+            for name in (
+                "sqp_worker_python",
+                "sqp_worker_executable",
+                "sqp_numpy",
+            )
+        )
+    ):
+        failures.append("la ruta completa no demuestra procedencia del worker SQP")
     if failures:
         raise ValidationError(
             "pybullet_sqp_exact rechazado antes de exportar: " + "; ".join(failures)

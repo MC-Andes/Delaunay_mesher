@@ -26,6 +26,7 @@ from .gate_b_reference import GATE_B_CASES, run_gate_b_case
 from .optimization_finish import SqpFinishSettings
 from .pybullet_reference import PyBulletReferenceSettings
 from .scale_relaxation import RELAXED_UNIFORM_SCALE
+from .sqp_exact_finish import sqp_worker_provenance_valid
 
 
 REPORT_FILENAME = "gate_c_report.json"
@@ -133,6 +134,14 @@ def _validated_sqp_report(
         raise ValueError(f"{label} SQP report was not successful")
     if report.get("campaign_execution_allowed") is not False:
         raise ValueError(f"{label} SQP report does not forbid campaign execution")
+    if report.get("terminal_scale_policy") != "full_scale_first":
+        raise ValueError(f"{label} SQP report did not use the historical scale order")
+    if report.get("full_scale_solver_attempted") is not True:
+        raise ValueError(f"{label} SQP report did not execute the full-scale solver")
+    if not isinstance(report.get("sqp"), dict):
+        raise ValueError(f"{label} SQP report omits its executed SQP stage")
+    if not sqp_worker_provenance_valid(report):
+        raise ValueError(f"{label} SQP worker execution provenance is invalid")
     full_validation = report.get("full_validation")
     if not isinstance(full_validation, dict) or full_validation.get("valid") is not True:
         raise ValueError(f"{label} SQP report is not fully valid")
@@ -141,6 +150,8 @@ def _validated_sqp_report(
         raise ValueError(f"{label} SQP report did not preserve particle identities/shapes")
     scale = report.get("final_uniform_scale", 1.0)
     if scale == 1.0:
+        if report.get("uniform_scale_relaxation_attempts") != []:
+            raise ValueError(f"{label} full-scale SQP report has relaxation attempts")
         if preservation.get("rigid_shapes_preserved") is not True:
             raise ValueError(f"{label} strict SQP report is not rigid/full-scale")
     elif scale == RELAXED_UNIFORM_SCALE:
@@ -149,6 +160,7 @@ def _validated_sqp_report(
             preservation.get("similar_shapes_preserved") is not True
             or preservation.get("uniform_scale") != RELAXED_UNIFORM_SCALE
             or not isinstance(relaxation, dict)
+            or relaxation.get("attempted") is not True
             or relaxation.get("success") is not True
             or relaxation.get("uniform_scale") != RELAXED_UNIFORM_SCALE
             or not isinstance(relaxation.get("independent_validation"), dict)
@@ -157,6 +169,14 @@ def _validated_sqp_report(
             or relaxation["uniform_scale_audit"].get("valid") is not True
         ):
             raise ValueError(f"{label} relaxed-scale evidence is incomplete")
+        if report.get("uniform_scale_relaxation_attempts") != [
+            {
+                "attempt_order": "after_full_scale_solver_exhaustion",
+                "accepted": True,
+                "evidence": relaxation,
+            }
+        ]:
+            raise ValueError(f"{label} relaxed-scale attempt order is malformed")
     else:
         raise ValueError(f"{label} SQP report declares an unapproved scale")
     return dict(full_validation)
@@ -419,12 +439,22 @@ def run_gate_c_case(
         "maximum_alternating_cycles": baseline_report.get(
             "maximum_alternating_cycles"
         ),
+        "terminal_scale_policy": baseline_report.get("terminal_scale_policy"),
+        "full_scale_solver_attempted": baseline_report.get(
+            "full_scale_solver_attempted"
+        ),
+        "sqp_worker_executed": baseline_report.get("sqp_worker_executed"),
     }
     algorithm_signature_repetition = {
         "settings": repeated_sqp.get("settings"),
         "maximum_alternating_cycles": repeated_sqp.get(
             "maximum_alternating_cycles"
         ),
+        "terminal_scale_policy": repeated_sqp.get("terminal_scale_policy"),
+        "full_scale_solver_attempted": repeated_sqp.get(
+            "full_scale_solver_attempted"
+        ),
+        "sqp_worker_executed": repeated_sqp.get("sqp_worker_executed"),
     }
     algorithm_match = (
         algorithm_signature_baseline == algorithm_signature_repetition

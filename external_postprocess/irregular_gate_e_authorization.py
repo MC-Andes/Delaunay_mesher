@@ -32,16 +32,27 @@ from .irregular_campaign import (
 )
 from .packing.gate_e_summary import probe_production_worker_environments
 from .packing.scale_relaxation import RELAXED_UNIFORM_SCALE
+from .packing.sqp_exact_finish import (
+    PREFER_RELAXED_0999,
+    relaxation_attempt_history_valid,
+    sqp_worker_provenance_valid,
+)
 from .packing_benchmark import production_source_bundle
 
 
 FORMAT_VERSION = 1
 BACKEND = "pybullet_sqp_exact"
+BACKEND_ALGORITHM_VERSION = "pybullet_sqp_exact/2"
 TERMINAL_METRICS = (
     "contact_count",
     "wall_contact_count",
     "sum_delta_squared",
     "maximum_penetration",
+)
+SQP_EXECUTED_VERSION_FIELDS = (
+    "sqp_worker_python",
+    "sqp_worker_executable",
+    "sqp_numpy",
 )
 EXPECTED_CASE_BY_RUN = {
     run_id: run_id.rsplit("_run", 1)[0] for run_id in EXPECTED_GATE_A_RUNS
@@ -245,8 +256,51 @@ def _validate_resolved_config(
     _require(dict(case_record) == expected_case, "resolved canary case/seed changed")
 
 
+def _validate_relaxed_scale_evidence(relaxation: Any, *, case_id: str) -> None:
+    _require(
+        isinstance(relaxation, Mapping),
+        f"relaxed-scale evidence is missing in {case_id}",
+    )
+    _require(
+        relaxation.get("attempted") is True and relaxation.get("success") is True,
+        f"relaxed-scale evidence did not succeed in {case_id}",
+    )
+    _require(
+        relaxation.get("uniform_scale") == RELAXED_UNIFORM_SCALE,
+        f"relaxed-scale evidence has an unapproved scale in {case_id}",
+    )
+    metrics = relaxation.get("final_metrics")
+    _require(
+        isinstance(metrics, Mapping) and set(metrics) == set(TERMINAL_METRICS),
+        f"relaxed-scale terminal metrics are incomplete in {case_id}",
+    )
+    for name in TERMINAL_METRICS:
+        value = metrics[name]
+        _require(
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(float(value))
+            and float(value) == 0.0,
+            f"relaxed-scale {name} is not exactly zero in {case_id}",
+        )
+    independent = relaxation.get("independent_validation")
+    _require(
+        isinstance(independent, Mapping) and independent.get("valid") is True,
+        f"relaxed-scale independent SAT evidence failed in {case_id}",
+    )
+    scale_audit = relaxation.get("uniform_scale_audit")
+    _require(
+        isinstance(scale_audit, Mapping) and scale_audit.get("valid") is True,
+        f"relaxed-scale similarity audit failed in {case_id}",
+    )
+
+
 def _validate_worker_versions(
-    placement: Mapping[str, Any], probe: Mapping[str, Any], *, case_id: str
+    placement: Mapping[str, Any],
+    probe: Mapping[str, Any],
+    *,
+    case_id: str,
+    sqp_worker_executed: bool,
 ) -> None:
     versions = placement.get("versions")
     _require(isinstance(versions, Mapping), f"worker versions are missing in {case_id}")
@@ -256,12 +310,145 @@ def _validate_worker_versions(
         "numpy": probe["controller"]["numpy"],
         "pybullet_distribution": probe["pybullet"]["pybullet_distribution"],
         "pybullet_api_version": probe["pybullet"]["pybullet_api_version"],
-        "sqp_worker_python": probe["sqp"]["worker_python"],
-        "sqp_worker_executable": probe["sqp"]["worker_executable"],
-        "sqp_numpy": probe["sqp"]["numpy"],
     }
     for key, value in expected.items():
         _require(versions.get(key) == value, f"worker environment changed since canary {case_id}: {key}")
+    if sqp_worker_executed:
+        expected_sqp = {
+            "sqp_worker_python": probe["sqp"]["worker_python"],
+            "sqp_worker_executable": probe["sqp"]["worker_executable"],
+            "sqp_numpy": probe["sqp"]["numpy"],
+        }
+        for key, value in expected_sqp.items():
+            _require(
+                versions.get(key) == value,
+                f"worker environment changed since canary {case_id}: {key}",
+            )
+        _require(
+            versions.get("osqp") == [probe["sqp"]["osqp_module_version"]],
+            f"worker environment changed since canary {case_id}: osqp",
+        )
+    else:
+        _require(
+            versions.get("osqp") == [],
+            f"unexecuted SQP worker must have an empty OSQP list in {case_id}",
+        )
+        for key in SQP_EXECUTED_VERSION_FIELDS:
+            _require(
+                key in versions and versions.get(key) is None,
+                f"unexecuted SQP version field must be null in {case_id}: {key}",
+            )
+
+
+def _validate_solver_provenance(
+    placement: Mapping[str, Any],
+    *,
+    config: CampaignConfig,
+    probe: Mapping[str, Any] | None,
+    case_id: str,
+    scale: float,
+) -> None:
+    _require(
+        placement.get("algorithm_version") == BACKEND_ALGORITHM_VERSION,
+        f"backend algorithm version changed in {case_id}",
+    )
+    finish = placement.get("sqp_exact")
+    _require(isinstance(finish, Mapping), f"SQP/exact report is missing in {case_id}")
+    attempted = finish.get("full_scale_solver_attempted")
+    _require(
+        isinstance(attempted, bool),
+        f"full-scale solver attempt provenance is missing in {case_id}",
+    )
+    _require(
+        placement.get("full_scale_solver_attempted") is attempted,
+        f"full-scale attempt provenance differs within placement report in {case_id}",
+    )
+    worker_executed = finish.get("sqp_worker_executed")
+    _require(
+        isinstance(worker_executed, bool)
+        and placement.get("sqp_worker_executed") is worker_executed,
+        f"SQP worker execution provenance differs within placement report in {case_id}",
+    )
+    _require(
+        sqp_worker_provenance_valid(finish),
+        f"SQP worker execution provenance is invalid in {case_id}",
+    )
+    settings = config.placement.get("pybullet_sqp_exact")
+    _require(isinstance(settings, Mapping), "irregular backend settings are missing")
+    expected_policy = settings.get("terminal_scale_policy")
+    _require(
+        placement.get("terminal_scale_policy") == expected_policy
+        and finish.get("terminal_scale_policy") == expected_policy,
+        f"terminal scale policy differs from the sealed configuration in {case_id}",
+    )
+    _require(
+        _finite(finish.get("final_uniform_scale"), label="SQP/exact final scale")
+        == scale,
+        f"SQP/exact scale evidence differs in {case_id}",
+    )
+    independent = placement.get("independent_validation")
+    _require(
+        isinstance(independent, Mapping) and independent.get("valid") is True,
+        f"terminal independent SAT evidence failed in {case_id}",
+    )
+    relaxation = finish.get("uniform_scale_relaxation")
+    _require(
+        placement.get("uniform_scale_relaxation") == relaxation,
+        f"relaxed-scale evidence differs within placement report in {case_id}",
+    )
+    full_scale_succeeded = finish.get("full_scale_solver_succeeded")
+    _require(
+        placement.get("full_scale_solver_succeeded") is full_scale_succeeded,
+        f"full-scale success provenance differs within placement report in {case_id}",
+    )
+    _require(
+        relaxation_attempt_history_valid(finish),
+        f"relaxed-scale attempt history is invalid in {case_id}",
+    )
+
+    if attempted:
+        _require(
+            isinstance(finish.get("sqp"), Mapping),
+            f"attempted full-scale solver has no SQP report in {case_id}",
+        )
+        _require(
+            full_scale_succeeded is (scale == 1.0),
+            f"full-scale solver success is inconsistent in {case_id}",
+        )
+        if scale == 1.0:
+            _require(
+                relaxation is None,
+                f"full-scale canary has unexpected relaxed-scale evidence in {case_id}",
+            )
+        else:
+            _validate_relaxed_scale_evidence(relaxation, case_id=case_id)
+    else:
+        _require(
+            expected_policy == PREFER_RELAXED_0999
+            and finish.get("terminal_scale_policy") == PREFER_RELAXED_0999,
+            f"early relaxed-scale route has an invalid policy in {case_id}",
+        )
+        _require(
+            scale == RELAXED_UNIFORM_SCALE,
+            f"unexecuted full-scale solver requires scale 0.999 in {case_id}",
+        )
+        _require(
+            "sqp" in finish and finish.get("sqp") is None,
+            f"unexecuted full-scale solver must have a null SQP report in {case_id}",
+        )
+        _require(
+            full_scale_succeeded is False,
+            f"unexecuted full-scale solver cannot report success in {case_id}",
+        )
+        _validate_relaxed_scale_evidence(relaxation, case_id=case_id)
+
+    if probe is not None:
+        _validate_worker_versions(
+            placement,
+            probe,
+            case_id=case_id,
+            sqp_worker_executed=worker_executed,
+        )
 
 
 def _audit_case(
@@ -332,8 +519,13 @@ def _audit_case(
     for name in TERMINAL_METRICS:
         _require(_finite(row.get(name), label=f"summary {name}") == 0.0, f"summary {name} is not zero")
         _require(_finite(placement.get(name), label=f"placement {name}") == 0.0, f"placement {name} is not zero")
-    if probe is not None:
-        _validate_worker_versions(placement, probe, case_id=case.case_id)
+    _validate_solver_provenance(
+        placement,
+        config=config,
+        probe=probe,
+        case_id=case.case_id,
+        scale=scale,
+    )
     return {
         "case_id": case.case_id,
         "summary_sha256": summary_sha256,

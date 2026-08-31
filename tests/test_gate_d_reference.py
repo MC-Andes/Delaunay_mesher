@@ -58,6 +58,9 @@ def _sqp_report(
     report = {
         "case_id": case_id,
         "success": True,
+        "terminal_scale_policy": "full_scale_first",
+        "full_scale_solver_attempted": True,
+        "sqp_worker_executed": True,
         "campaign_execution_allowed": False,
         "final_uniform_scale": uniform_scale,
         "identity_and_shape": {
@@ -78,6 +81,7 @@ def _sqp_report(
         },
         "sqp": {
             "success": contacts == 0 and walls == 0,
+            "solver_reports": [{"solver_version": "mock"}],
             "final_metrics": {
                 "contact_count": contacts,
                 "wall_contact_count": walls,
@@ -89,9 +93,11 @@ def _sqp_report(
         "post_exact_sqp": None,
         "final_exact": None,
         "continuation_stages": [],
+        "uniform_scale_relaxation_attempts": [],
     }
     if uniform_scale != 1.0:
         report["uniform_scale_relaxation"] = {
+            "attempted": True,
             "success": True,
             "uniform_scale": uniform_scale,
             "final_metrics": {
@@ -103,6 +109,13 @@ def _sqp_report(
             "independent_validation": {"valid": True},
             "uniform_scale_audit": {"valid": True},
         }
+        report["uniform_scale_relaxation_attempts"] = [
+            {
+                "attempt_order": "after_full_scale_solver_exhaustion",
+                "accepted": True,
+                "evidence": report["uniform_scale_relaxation"],
+            }
+        ]
     return report
 
 

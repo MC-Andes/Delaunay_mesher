@@ -55,6 +55,9 @@ def _sqp_report(
         "campaign_execution_allowed": False,
         "production_backend_registered": False,
         "success": success,
+        "terminal_scale_policy": "full_scale_first",
+        "full_scale_solver_attempted": True,
+        "sqp_worker_executed": True,
         "identity_and_shape": {
             "valid": True,
             "identities_preserved": True,
@@ -65,6 +68,7 @@ def _sqp_report(
         "full_validation": _full_validation() if full_validation is None else full_validation,
         "sqp": {
             "success": False,
+            "solver_reports": [{"solver_version": "mock"}],
             "final_metrics": {
                 "contact_count": 1,
                 "wall_contact_count": 0,
@@ -82,6 +86,7 @@ def _sqp_report(
         "post_exact_sqp": None,
         "final_exact": None,
         "continuation_stages": [],
+        "uniform_scale_relaxation_attempts": [],
     }
 
 
@@ -122,6 +127,7 @@ def test_terminal_metrics_prefer_successful_uniform_scale_relaxation() -> None:
         }
     ]
     report["uniform_scale_relaxation"] = {
+        "attempted": True,
         "success": True,
         "uniform_scale": 0.999,
         "independent_validation": {"valid": True},
@@ -133,6 +139,13 @@ def test_terminal_metrics_prefer_successful_uniform_scale_relaxation() -> None:
             "maximum_penetration": 0.0,
         },
     }
+    report["uniform_scale_relaxation_attempts"] = [
+        {
+            "attempt_order": "after_full_scale_solver_exhaustion",
+            "accepted": True,
+            "evidence": report["uniform_scale_relaxation"],
+        }
+    ]
 
     assert gate_c_reference._terminal_metrics(report) == {
         "contact_count": 0,
@@ -403,6 +416,39 @@ def test_gate_c_rejects_unsuccessful_or_not_fully_valid_baseline_without_repeat(
     assert report["reason"] == "baseline_preflight_failed"
     assert (output / "gate_c_report.json").is_file()
     assert not (output / "gate_b_repeat").exists()
+
+
+def test_gate_c_rejects_nonhistorical_scale_order_without_repeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_id = EXPECTED_CASES[1]
+    baseline = tmp_path / "baseline"
+    _write_sqp_directory(baseline, case_id)
+    report_path = baseline / "report.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["terminal_scale_policy"] = "prefer_relaxed_0.999"
+    report_path.write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        gate_c_reference,
+        "run_gate_b_case",
+        lambda *args, **kwargs: pytest.fail("must not repeat a changed scale order"),
+    )
+
+    result = run_gate_c_case(
+        "campaign.json",
+        "options.json",
+        case_id,
+        baseline,
+        tmp_path / "output",
+        pybullet_python="python-pybullet",
+        qp_python="python-sqp",
+    )
+
+    assert result["success"] is False
+    assert result["reason"] == "baseline_preflight_failed"
+    assert "historical scale order" in result["error"]
 
 
 def test_gate_c_fails_closed_when_baseline_artifact_is_missing(

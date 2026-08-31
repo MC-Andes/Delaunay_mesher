@@ -19,6 +19,9 @@ if str(REPOSITORY) not in sys.path:
     sys.path.insert(0, str(REPOSITORY))
 
 from external_postprocess.campaign import expand_campaign  # noqa: E402
+from external_postprocess.cli import (  # noqa: E402
+    _validate_pybullet_sqp_exact_report,
+)
 from external_postprocess.config import load_config  # noqa: E402
 from external_postprocess.irregular_campaign import (  # noqa: E402
     PRODUCTION_CONFIG_SHA256,
@@ -256,14 +259,28 @@ def _audit_campaign(
         observed_angles.append(angle)
         observed_radial.append(radial)
         if exact_contacts:
+            placement = _read_json(case_root / "audit/placement_report.json")
+            try:
+                _validate_pybullet_sqp_exact_report(placement)
+            except ValueError as exc:
+                raise IrregularCampaignAuditError(
+                    f"evidencia terminal 3D inválida en {case_id}: {exc}"
+                ) from exc
             scale = _finite(
                 row.get("final_uniform_scale"), label=f"escala final {case_id}"
             )
             if (
                 row.get("placement_backend") != "pybullet_sqp_exact"
+                or placement.get("backend") != "pybullet_sqp_exact"
                 or scale not in (1.0, RELAXED_UNIFORM_SCALE)
+                or placement.get("final_uniform_scale") != scale
                 or any(
                     _finite(row.get(field), label=f"{field} {case_id}") != 0.0
+                    or _finite(
+                        placement.get(field),
+                        label=f"placement.{field} {case_id}",
+                    )
+                    != 0.0
                     for field in (
                         "contact_count",
                         "wall_contact_count",

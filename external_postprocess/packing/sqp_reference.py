@@ -211,10 +211,18 @@ def run_sqp_case_reference(
         "continuation_stages": finish.report["continuation_stages"],
         "residual_rotation_escape": finish.report["residual_rotation_escape"],
         "uniform_scale_relaxation": finish.report["uniform_scale_relaxation"],
+        "uniform_scale_relaxation_attempts": finish.report[
+            "uniform_scale_relaxation_attempts"
+        ],
         "final_uniform_scale": final_uniform_scale,
         "full_scale_solver_succeeded": finish.report[
             "full_scale_solver_succeeded"
         ],
+        "full_scale_solver_attempted": finish.report[
+            "full_scale_solver_attempted"
+        ],
+        "sqp_worker_executed": finish.report["sqp_worker_executed"],
+        "terminal_scale_policy": finish.report["terminal_scale_policy"],
         "full_validation": full_validation,
         "settings": finish.report["settings"],
         "maximum_alternating_cycles": finish.report[

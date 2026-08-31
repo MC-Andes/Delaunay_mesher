@@ -35,11 +35,19 @@ from .pybullet_reference import (
     simulate_population,
 )
 from .scale_relaxation import RELAXED_UNIFORM_SCALE
-from .sqp_exact_finish import finish_sqp_exact
+from .sqp_exact_finish import (
+    FULL_SCALE_FIRST,
+    PREFER_RELAXED_0999,
+    TERMINAL_SCALE_POLICIES,
+    finish_sqp_exact,
+    relaxation_attempt_history_valid,
+    relaxation_evidence_valid,
+    sqp_worker_provenance_valid,
+)
 
 
 BACKEND_FORMAT_VERSION = 1
-BACKEND_ALGORITHM_VERSION = "pybullet_sqp_exact/1"
+BACKEND_ALGORITHM_VERSION = "pybullet_sqp_exact/2"
 
 
 def _strict_dataclass(
@@ -98,6 +106,7 @@ class PyBulletSqpExactSettings:
     blue_noise: BlueNoiseSettings = BlueNoiseSettings()
     pybullet: PyBulletReferenceSettings = PyBulletReferenceSettings()
     sqp: SqpFinishSettings = SqpFinishSettings(handoff_contact_count=16)
+    terminal_scale_policy: str = FULL_SCALE_FIRST
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -117,6 +126,14 @@ class PyBulletSqpExactSettings:
                 PyBulletReferenceSettings, self.pybullet, "pybullet"
             ),
         )
+        if (
+            not isinstance(self.terminal_scale_policy, str)
+            or self.terminal_scale_policy not in TERMINAL_SCALE_POLICIES
+        ):
+            raise ValueError(
+                "terminal_scale_policy must be one of: "
+                + ", ".join(sorted(TERMINAL_SCALE_POLICIES))
+            )
         object.__setattr__(
             self,
             "sqp",
@@ -232,7 +249,13 @@ def _single_solver_worker_value(value: Any, field: str) -> str | None:
     return values[0] if len(values) == 1 else None
 
 
-def _scale_evidence_valid(finish: Any) -> bool:
+def _relaxation_evidence_valid(relaxation: Any) -> bool:
+    return relaxation_evidence_valid(relaxation)
+
+
+def _scale_evidence_valid(
+    finish: Any, *, expected_policy: str | None = None
+) -> bool:
     """Contrasta la escala declarada por el terminador y sus evidencias de relajación."""
 
     report = finish.report
@@ -243,32 +266,46 @@ def _scale_evidence_valid(finish: Any) -> bool:
         return False
     if report.get("final_uniform_scale") != scale:
         return False
-    if report.get("full_scale_solver_succeeded") is not (scale == 1.0):
+    policy = report.get("terminal_scale_policy")
+    if not isinstance(policy, str) or policy not in TERMINAL_SCALE_POLICIES or (
+        expected_policy is not None and policy != expected_policy
+    ):
+        return False
+    full_scale_solver_attempted = report.get("full_scale_solver_attempted")
+    full_scale_solver_succeeded = report.get("full_scale_solver_succeeded")
+    if not isinstance(full_scale_solver_attempted, bool) or not isinstance(
+        full_scale_solver_succeeded, bool
+    ):
+        return False
+    if full_scale_solver_succeeded is not (scale == 1.0):
+        return False
+    if not relaxation_attempt_history_valid(report):
+        return False
+    if not sqp_worker_provenance_valid(report):
         return False
     relaxation = report.get("uniform_scale_relaxation")
     if scale == 1.0:
-        return relaxation is None
-    if not isinstance(relaxation, Mapping):
+        return bool(
+            full_scale_solver_attempted
+            and full_scale_solver_succeeded
+            and relaxation is None
+            and isinstance(report.get("sqp"), Mapping)
+        )
+    attempts = report["uniform_scale_relaxation_attempts"]
+    if (
+        full_scale_solver_succeeded
+        or not _relaxation_evidence_valid(relaxation)
+        or attempts[-1].get("evidence") != relaxation
+    ):
         return False
-    metrics = relaxation.get("final_metrics")
-    independent = relaxation.get("independent_validation")
-    audit = relaxation.get("uniform_scale_audit")
+    if full_scale_solver_attempted:
+        return isinstance(report.get("sqp"), Mapping)
     return bool(
-        relaxation.get("success") is True
-        and relaxation.get("uniform_scale") == RELAXED_UNIFORM_SCALE
-        and isinstance(metrics, Mapping)
-        and set(metrics)
-        == {
-            "contact_count",
-            "wall_contact_count",
-            "sum_delta_squared",
-            "maximum_penetration",
-        }
-        and _exact_zero(metrics)
-        and isinstance(independent, Mapping)
-        and independent.get("valid") is True
-        and isinstance(audit, Mapping)
-        and audit.get("valid") is True
+        policy == PREFER_RELAXED_0999
+        and report.get("sqp") is None
+        and report.get("exact_handoff") is None
+        and report.get("post_exact_sqp") is None
+        and report.get("final_exact") is None
     )
 
 
@@ -365,7 +402,10 @@ class PyBulletSqpExactBackend:
                 "backend_settings": asdict(self.settings),
                 "paths": _worker_paths(self.settings),
                 "final_uniform_scale": None,
+                "full_scale_solver_attempted": None,
                 "full_scale_solver_succeeded": None,
+                "sqp_worker_executed": None,
+                "terminal_scale_policy": self.settings.terminal_scale_policy,
                 "contact_count": None,
                 "wall_contact_count": None,
                 "sum_delta_squared": None,
@@ -406,7 +446,10 @@ class PyBulletSqpExactBackend:
                 "backend_settings": asdict(self.settings),
                 "paths": _worker_paths(self.settings),
                 "final_uniform_scale": None,
+                "full_scale_solver_attempted": None,
                 "full_scale_solver_succeeded": None,
+                "sqp_worker_executed": None,
+                "terminal_scale_policy": self.settings.terminal_scale_policy,
                 "contact_count": None,
                 "wall_contact_count": None,
                 "sum_delta_squared": None,
@@ -474,6 +517,7 @@ class PyBulletSqpExactBackend:
                         "sqp_exact_finish.finish_sqp_exact",
                     ],
                     "approved_uniform_scales": [1.0, RELAXED_UNIFORM_SCALE],
+                    "terminal_scale_policy": self.settings.terminal_scale_policy,
                     "terminal_contact_policy": "exact_zero",
                     "independent_pair_enumeration": "all_combinations",
                 },
@@ -483,10 +527,25 @@ class PyBulletSqpExactBackend:
                 "identity_and_shape": preservation,
                 "independent_validation": validation_report,
                 "final_uniform_scale": final_uniform_scale,
+                "full_scale_solver_attempted": (
+                    None
+                    if finish_report is None
+                    else finish_report.get("full_scale_solver_attempted")
+                ),
                 "full_scale_solver_succeeded": (
                     None
                     if finish_report is None
-                    else bool(finish_report.get("full_scale_solver_succeeded"))
+                    else finish_report.get("full_scale_solver_succeeded")
+                ),
+                "sqp_worker_executed": (
+                    None
+                    if finish_report is None
+                    else finish_report.get("sqp_worker_executed")
+                ),
+                "terminal_scale_policy": (
+                    self.settings.terminal_scale_policy
+                    if finish_report is None
+                    else finish_report.get("terminal_scale_policy")
                 ),
                 "uniform_scale_relaxation": (
                     None
@@ -579,6 +638,7 @@ class PyBulletSqpExactBackend:
                 clearance=placement.clearance,
                 worker_python=paths["sqp_python"],
                 settings=self.settings.sqp,
+                terminal_scale_policy=self.settings.terminal_scale_policy,
             )
             timings["sqp_exact"] = perf_counter() - phase_started
             finish_report = finish.report
@@ -624,7 +684,10 @@ class PyBulletSqpExactBackend:
             )
             terminal_success = bool(
                 finish.success
-                and _scale_evidence_valid(finish)
+                and _scale_evidence_valid(
+                    finish,
+                    expected_policy=self.settings.terminal_scale_policy,
+                )
                 and _exact_zero(final_metrics)
                 and validation.valid
                 and preservation["valid"]
@@ -686,7 +749,10 @@ class PyBulletSqpExactBackend:
                             "finish_success": bool(finish.success),
                             "approved_uniform_scale": final_uniform_scale
                             in (1.0, RELAXED_UNIFORM_SCALE),
-                            "scale_evidence": _scale_evidence_valid(finish),
+                            "scale_evidence": _scale_evidence_valid(
+                                finish,
+                                expected_policy=self.settings.terminal_scale_policy,
+                            ),
                             "terminal_metrics_exact_zero": _exact_zero(
                                 final_metrics
                             ),
