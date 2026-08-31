@@ -994,6 +994,7 @@ def _validated_shape_generation(
         "face_count_range",
         "minimum_irregularity",
         "minimum_parallel_angle_degrees",
+        "minimum_radial_separation_ratio",
         "regular_aspect_ratio_range",
     }
     _reject_unknown(value, allowed, "shape_generation")
@@ -1087,6 +1088,16 @@ def _validated_shape_generation(
                 "shape_generation.minimum_parallel_angle_degrees must be in [0, 90)"
             )
         result["minimum_parallel_angle_degrees"] = minimum_parallel_angle
+    if "minimum_radial_separation_ratio" in value:
+        minimum_radial_separation = _finite_float(
+            value["minimum_radial_separation_ratio"],
+            "shape_generation.minimum_radial_separation_ratio",
+        )
+        if minimum_radial_separation < 0.0:
+            raise ConfigError(
+                "shape_generation.minimum_radial_separation_ratio must be non-negative"
+            )
+        result["minimum_radial_separation_ratio"] = minimum_radial_separation
     if vertex_count is not None:
         result["vertex_count"] = vertex_count
     else:

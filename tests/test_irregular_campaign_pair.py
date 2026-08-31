@@ -15,6 +15,7 @@ from external_postprocess.config import load_config
 from external_postprocess.irregular_campaign import PRODUCTION_CONFIG_SHA256
 from external_postprocess.shape_generation import (
     minimum_parallel_separation_degrees,
+    radial_symmetry_break_index,
     shape_irregularity_index,
 )
 from external_postprocess.size_sampling import sample_case
@@ -129,3 +130,6 @@ def test_representative_shapes_satisfy_fraction_faces_and_irregularity(config_pa
         minimum_parallel_separation_degrees(shape.vertices, shape.facets)
         for shape in shapes
     ) >= config.shape_generation["minimum_parallel_angle_degrees"]
+    assert min(
+        radial_symmetry_break_index(shape.vertices) for shape in shapes
+    ) >= config.shape_generation["minimum_radial_separation_ratio"]

@@ -282,6 +282,9 @@ def _make_shapes(config: CampaignConfig, case: CaseSpec, sample: SampleResult) -
         minimum_parallel_angle_degrees=float(
             shape.get("minimum_parallel_angle_degrees", 2.0)
         ),
+        minimum_radial_separation_ratio=float(
+            shape.get("minimum_radial_separation_ratio", 0.0)
+        ),
     )
 
 
@@ -538,7 +541,15 @@ def generate_case(
                 "note": "La distribución observada en el plano no se fuerza a igualar la volumétrica.",
             },
         )
-    expected_fraction = math.fsum(float(getattr(item, "target_measure")) for item in particles) / math.prod(domain)
+    realized_target_fraction = (
+        math.fsum(float(getattr(item, "target_measure")) for item in particles)
+        / math.prod(domain)
+    )
+    expected_fraction = (
+        realized_target_fraction
+        if config.sampling_policy is SamplingPolicy.STEREOLOGICAL_SECTION
+        else float(config.coarse_aggregate[case.coarse_aggregate_code])
+    )
     geometry_report = validate_geometry(
         particles,
         domain,
@@ -561,6 +572,14 @@ def generate_case(
         ),
         minimum_parallel_angle_degrees=float(
             config.shape_generation.get("minimum_parallel_angle_degrees", 2.0)
+        ),
+        minimum_radial_separation_ratio=float(
+            config.shape_generation.get("minimum_radial_separation_ratio", 0.0)
+        ),
+        measure_tolerance=(
+            1.0e-8
+            if config.sampling_policy is SamplingPolicy.STEREOLOGICAL_SECTION
+            else float(config.sampling_tolerance)
         ),
         overlap_tolerance=float(config.placement["tolerance"]),
     )
@@ -995,11 +1014,16 @@ def _isolated_canary_path_allowed(
 
 def _inside_official_campaign_tree(path: str | Path) -> bool:
     repository = Path(__file__).resolve().parents[1]
-    official = (repository / "output" / "external_campaign_3d_w100").resolve(
-        strict=False
+    officials = (
+        (repository / "output" / "external_campaign_3d_w100").resolve(
+            strict=False
+        ),
+        (
+            repository / "output" / "external_campaign_irregular_3d_w100"
+        ).resolve(strict=False),
     )
     candidate = Path(path).expanduser().resolve(strict=False)
-    return candidate == official or official in candidate.parents
+    return any(candidate == official or official in candidate.parents for official in officials)
 
 
 def _production_campaign_access(
@@ -1071,7 +1095,7 @@ def _production_campaign_access(
             "sha256": LEGACY_PRODUCTION_CONFIG_SHA256,
             "official": LEGACY_OFFICIAL_CAMPAIGN_RELATIVE,
             "canary": Path("output/packing_research/gate_e/cli_canaries"),
-            "authorization": True,
+            "authorization": "legacy",
         },
         {
             "name": "irregular",
@@ -1079,7 +1103,7 @@ def _production_campaign_access(
             "sha256": IRREGULAR_PRODUCTION_CONFIG_SHA256,
             "official": IRREGULAR_OFFICIAL_CAMPAIGN_RELATIVE,
             "canary": Path(*IRREGULAR_CANARY_ROOT_RELATIVE.parts),
-            "authorization": False,
+            "authorization": "irregular",
         },
     )
     profile = next(
@@ -1137,12 +1161,6 @@ def _production_campaign_access(
             "protected_case_rows": [],
         }
 
-    if profile["authorization"] is not True:
-        raise ExternalPostprocessError(
-            "La campaña irregular todavía no tiene autorización de Puerta E; "
-            "solo se permiten canarios aislados de Puerta A"
-        )
-
     expected_cases = tuple(expand_campaign(config))
     if (
         outdir != official_root
@@ -1160,23 +1178,44 @@ def _production_campaign_access(
         )
     _preflight_campaign_control_files(outdir)
 
-    from .gate_e_authorization import (
-        GateEAuthorizationError,
-        validate_gate_e_authorization,
-    )
-
-    try:
-        validated = validate_gate_e_authorization(
-            authorization_path=authorization,
-            repository_root=Path(__file__).resolve().parents[1],
-            production_config=args.config,
-            campaign_outdir=outdir,
-            backend=backend,
+    authorization_profile = profile["authorization"]
+    if authorization_profile == "legacy":
+        from .gate_e_authorization import (
+            GateEAuthorizationError,
+            validate_gate_e_authorization,
         )
-    except GateEAuthorizationError as exc:
-        raise ExternalPostprocessError(
-            f"Autorización de Puerta E rechazada: {exc}"
-        ) from exc
+
+        try:
+            validated = validate_gate_e_authorization(
+                authorization_path=authorization,
+                repository_root=Path(__file__).resolve().parents[1],
+                production_config=args.config,
+                campaign_outdir=outdir,
+                backend=backend,
+            )
+        except GateEAuthorizationError as exc:
+            raise ExternalPostprocessError(
+                f"Autorización de Puerta E rechazada: {exc}"
+            ) from exc
+    else:
+        from .irregular_gate_e_authorization import (
+            IrregularGateEAuthorizationError,
+            validate_irregular_gate_e_authorization,
+        )
+
+        try:
+            validated = validate_irregular_gate_e_authorization(
+                authorization_path=authorization,
+                repository_root=Path(__file__).resolve().parents[1],
+                production_config=args.config,
+                campaign_outdir=outdir,
+                backend=backend,
+            )
+        except IrregularGateEAuthorizationError as exc:
+            raise ExternalPostprocessError(
+                f"Autorización irregular de Puerta E rechazada: {exc}"
+            ) from exc
+    validated["authorization_profile"] = authorization_profile
     validated["mode"] = "authorized_campaign"
     return validated
 
@@ -1316,21 +1355,38 @@ def _generate_campaign_prevalidated(
     def validate_runtime_binding() -> None:
         if not authorized_campaign:
             return
-        from .gate_e_authorization import (
-            GateEAuthorizationError,
-            validate_authorized_runtime_binding,
-        )
-
-        try:
-            validate_authorized_runtime_binding(
-                authorization=production_access,
-                repository_root=Path(__file__).resolve().parents[1],
-                production_config=args.config,
+        if production_access.get("authorization_profile") == "irregular":
+            from .irregular_gate_e_authorization import (
+                IrregularGateEAuthorizationError,
+                validate_irregular_authorized_runtime_binding,
             )
-        except GateEAuthorizationError as exc:
-            raise ExternalPostprocessError(
-                f"Binding de ejecución autorizado cambió: {exc}"
-            ) from exc
+
+            try:
+                validate_irregular_authorized_runtime_binding(
+                    authorization=production_access,
+                    repository_root=Path(__file__).resolve().parents[1],
+                    production_config=args.config,
+                )
+            except IrregularGateEAuthorizationError as exc:
+                raise ExternalPostprocessError(
+                    f"Binding irregular autorizado cambió: {exc}"
+                ) from exc
+        else:
+            from .gate_e_authorization import (
+                GateEAuthorizationError,
+                validate_authorized_runtime_binding,
+            )
+
+            try:
+                validate_authorized_runtime_binding(
+                    authorization=production_access,
+                    repository_root=Path(__file__).resolve().parents[1],
+                    production_config=args.config,
+                )
+            except GateEAuthorizationError as exc:
+                raise ExternalPostprocessError(
+                    f"Binding de ejecución autorizado cambió: {exc}"
+                ) from exc
 
     for case in selected:
         case_dir = outdir / "cases" / case.case_id
@@ -1405,21 +1461,38 @@ def _generate_campaign_prevalidated(
         rows.append(row)
         _write_summary(outdir / "campaign_summary.csv", rows)
     if authorized_campaign:
-        from .gate_e_authorization import (
-            GateEAuthorizationError,
-            verify_authorized_historical_inventory,
-        )
-
-        try:
-            verify_authorized_historical_inventory(
-                authorization=production_access,
-                repository_root=Path(__file__).resolve().parents[1],
-                campaign_outdir=outdir,
+        if production_access.get("authorization_profile") == "irregular":
+            from .irregular_gate_e_authorization import (
+                IrregularGateEAuthorizationError,
+                verify_irregular_authorized_campaign_results,
             )
-        except GateEAuthorizationError as exc:
-            raise ExternalPostprocessError(
-                f"Inventario histórico cambió durante la campaña: {exc}"
-            ) from exc
+
+            try:
+                verify_irregular_authorized_campaign_results(
+                    authorization=production_access,
+                    repository_root=Path(__file__).resolve().parents[1],
+                    campaign_outdir=outdir,
+                )
+            except IrregularGateEAuthorizationError as exc:
+                raise ExternalPostprocessError(
+                    f"Campaña irregular incompleta o inválida: {exc}"
+                ) from exc
+        else:
+            from .gate_e_authorization import (
+                GateEAuthorizationError,
+                verify_authorized_historical_inventory,
+            )
+
+            try:
+                verify_authorized_historical_inventory(
+                    authorization=production_access,
+                    repository_root=Path(__file__).resolve().parents[1],
+                    campaign_outdir=outdir,
+                )
+            except GateEAuthorizationError as exc:
+                raise ExternalPostprocessError(
+                    f"Inventario histórico cambió durante la campaña: {exc}"
+                ) from exc
     manifest = campaign_manifest(config)
     manifest.update(
         {
@@ -1446,7 +1519,10 @@ def _generate_campaign_prevalidated(
                 production_access.get("protected_case_ids", ())
             ),
             "provenance": (
-                "mixed_preserved_historical_and_pybullet_sqp_exact"
+                "irregular_gate_a_authorized_production"
+                if mode == "authorized_campaign"
+                and production_access.get("authorization_profile") == "irregular"
+                else "mixed_preserved_historical_and_pybullet_sqp_exact"
                 if mode == "authorized_campaign"
                 else "isolated_pybullet_sqp_exact_canary"
             ),

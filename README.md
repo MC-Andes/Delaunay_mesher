@@ -39,9 +39,10 @@ cambios y [`SUPPORT.md`](SUPPORT.md) para elegir el canal adecuado.
   configuración canónica desactiva las partículas alargadas.
 - Intervalo solicitado de 5–10 lados en 2D o caras en 3D para las formas
   generadas directamente, sin recurrir a prismas o polígonos regulares. Cada
-  forma supera además umbrales auditables de irregularidad y separación entre
-  lados o caras casi paralelos. El flujo que encoge celdas `.tess` conserva,
-  por diseño, la topología y el número de caras de cada celda de Neper.
+  forma supera además umbrales auditables de irregularidad, ruptura de simetría
+  y separación entre lados, aristas o caras casi paralelos. El flujo que encoge
+  celdas `.tess` conserva, por diseño, la topología y el número de caras de cada
+  celda de Neper.
 - Distribución espacial aleatoria validada frente a segregación por tamaño.
 - Detección de contactos mediante el teorema del eje separador (SAT), control de
   contención y validación independiente de todos los pares.
@@ -179,9 +180,19 @@ física del dominio es `Lz=100 mm` en 3D; el backend de colocación puede cambia
 según la dimensión.
 
 El contrato irregular exige 5–10 lados/caras, `radial_jitter=0.28`, índice de
-irregularidad mínimo `0.12` y una separación mínima de `4°` entre lados no
-adyacentes o planos de cara. Estas condiciones se verifican otra vez después
-de la colocación y quedan registradas en `audit/validation_report.json`.
+irregularidad mínimo `0.12`, separación mínima `4°` y ruptura radial de simetría
+mínima `0.002`. En 2D se comparan lados no adyacentes; en 3D se comparan por
+separado todas las normales de cara y todas las direcciones de arista, y se
+toma el mínimo. Estas condiciones se verifican otra vez después de la
+colocación y quedan registradas en `audit/validation_report.json`.
+
+El índice de irregularidad es adimensional: combina mediante media cuadrática
+los coeficientes de variación de longitudes de arista y giros (2D), o de
+longitudes de arista y áreas de cara (3D). La separación angular usa
+`acos(abs(dot(u,v)))`. La ruptura de simetría es el menor valor de
+`|r_i-r_j|/media(r)` entre radios de vértice medidos desde su centroide; por eso
+una pirámide regular, un prisma o una simetría de reflexión exacta obtienen cero
+y se rechazan. Consulte `docs/reproducibility.md` para el contrato completo.
 
 Canario aislado 2D:
 
@@ -197,12 +208,26 @@ El canario 3D exacto solo se admite en una ruta nueva con el patrón sellado:
 ```bash
 python -m external_postprocess.cli generate-campaign \
   --config examples/external_campaign_irregular_3d_w100_pybullet_sqp_exact.json \
-  --outdir output/packing_research/irregular/gate_a/cli_canaries/CA2_A2_G1_R01_run01 \
+  --outdir output/packing_research/irregular/gate_a/authorization_canaries/CA2_A2_G1_R01_run01 \
   --case CA2_A2_G1_R01 --no-previews
 ```
 
-La campaña 3D completa permanece cerrada hasta emitir una autorización nueva
-para esta geometría; una autorización de la campaña histórica no es reutilizable.
+Debe repetirse además `CA4_A3_G4_R03_run01` bajo la misma raíz. Solo cuando ambos
+canarios pasan puede emitirse la autorización independiente:
+
+```bash
+python -m external_postprocess.irregular_gate_e_authorization
+bash scripts/run_irregular_campaign_3d_server.sh start
+bash scripts/run_irregular_campaign_3d_server.sh status
+```
+
+La autorización queda ligada byte a byte a los dos canarios, la configuración,
+el código, el launcher y los workers. No sirve para la campaña histórica ni
+acepta selecciones parciales, `--limit`, `--overwrite` o una salida distinta.
+La campaña 2D completa usa su configuración propia y una salida separada. Al
+terminar ambas, `scripts/audit_irregular_campaign_pair.py` exige 72/72 válidos
+por dimensión, hashes de terminación íntegros, fracciones dentro de tolerancia
+y, en 3D, escala `1.0` o `0.999` y métricas terminales exactamente nulas.
 
 ## Modelo partícula-matriz y mallado con Gmsh
 

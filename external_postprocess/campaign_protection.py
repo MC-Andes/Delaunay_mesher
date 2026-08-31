@@ -20,6 +20,10 @@ FORMAT_VERSION = 1
 HASH_ALGORITHM = "sha256"
 SUMMARY_NAME = "campaign_summary.csv"
 OFFICIAL_CAMPAIGN_RELATIVE = Path("output/external_campaign_3d_w100")
+PROTECTED_CAMPAIGN_RELATIVES = (
+    OFFICIAL_CAMPAIGN_RELATIVE,
+    Path("output/external_campaign_irregular_3d_w100"),
+)
 
 
 class CampaignProtectionError(ValueError):
@@ -49,10 +53,16 @@ def assert_outside_official_campaign(
         if repository_root is None
         else Path(repository_root).expanduser().resolve(strict=True)
     )
-    official = (repository / OFFICIAL_CAMPAIGN_RELATIVE).resolve(strict=False)
     lexical = Path(output_path).expanduser()
     candidate = lexical.resolve(strict=False)
-    if candidate == official or official in candidate.parents:
+    overlaps = any(
+        candidate == official or official in candidate.parents
+        for official in (
+            (repository / relative).resolve(strict=False)
+            for relative in PROTECTED_CAMPAIGN_RELATIVES
+        )
+    )
+    if overlaps:
         raise CampaignProtectionError(
             f"research output is forbidden in the official campaign tree: {candidate}"
         )

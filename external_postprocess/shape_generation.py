@@ -374,14 +374,17 @@ def minimum_parallel_separation_degrees(
     """Devuelve la menor separación angular entre lados/caras no coincidentes.
 
     Cero indica paralelismo. En polígonos se comparan únicamente lados no
-    adyacentes; en poliedros se comparan las normales de todas las caras.
+    adyacentes. En poliedros se toma el mínimo entre la separación de las
+    normales de cara y la separación de todas las direcciones de arista; no se
+    comparan entre sí normales y aristas porque son familias geométricas
+    distintas.
     """
 
     points = np.asarray(vertices, dtype=float)
     if points.ndim != 2 or points.shape[1] not in (2, 3):
         raise ValueError("vertices must be an (n, 2) or (n, 3) array")
-    directions: list[np.ndarray] = []
-    pairs: list[tuple[int, int]] = []
+    direction_families: list[list[np.ndarray]] = []
+    pair_families: list[list[tuple[int, int]]] = []
     if points.shape[1] == 2:
         edges = np.roll(points, -1, axis=0) - points
         lengths = np.linalg.norm(edges, axis=1)
@@ -395,9 +398,12 @@ def minimum_parallel_separation_degrees(
             for second in range(first + 1, count)
             if second != first + 1 and not (first == 0 and second == count - 1)
         ]
+        direction_families.append(directions)
+        pair_families.append(pairs)
     else:
         if not facets:
             raise ValueError("3-D parallel angle requires facets")
+        normals: list[np.ndarray] = []
         for face in facets:
             face_points = points[np.asarray(face, dtype=int)]
             normal = np.cross(
@@ -407,19 +413,64 @@ def minimum_parallel_separation_degrees(
             length = float(np.linalg.norm(normal))
             if length <= _EPS:
                 raise ValueError("parallel angle is undefined for degenerate faces")
-            directions.append(normal / length)
-        pairs = [
+            normals.append(normal / length)
+        normal_pairs = [
             (first, second)
-            for first in range(len(directions))
-            for second in range(first + 1, len(directions))
+            for first in range(len(normals))
+            for second in range(first + 1, len(normals))
         ]
-    if not pairs:
+        edge_indices = sorted(
+            {
+                tuple(sorted((int(first), int(face[(index + 1) % len(face)]))))
+                for face in facets
+                for index, first in enumerate(face)
+            }
+        )
+        edges = [points[second] - points[first] for first, second in edge_indices]
+        edge_lengths = [float(np.linalg.norm(edge)) for edge in edges]
+        if any(length <= _EPS for length in edge_lengths):
+            raise ValueError("parallel angle is undefined for zero-length edges")
+        edge_directions = [
+            edge / length for edge, length in zip(edges, edge_lengths)
+        ]
+        edge_pairs = [
+            (first, second)
+            for first in range(len(edge_directions))
+            for second in range(first + 1, len(edge_directions))
+        ]
+        direction_families.extend((normals, edge_directions))
+        pair_families.extend((normal_pairs, edge_pairs))
+    if not any(pair_families):
         return 90.0
     maximum_alignment = max(
         abs(float(np.dot(directions[first], directions[second])))
+        for directions, pairs in zip(direction_families, pair_families)
         for first, second in pairs
     )
     return float(np.degrees(np.arccos(np.clip(maximum_alignment, 0.0, 1.0))))
+
+
+def radial_symmetry_break_index(vertices: np.ndarray) -> float:
+    """Mide cuánto se separa el par más parecido de radios de vértice.
+
+    Las distancias se calculan respecto al centroide de los vértices y se
+    normalizan por el radio medio, por lo que la métrica es adimensional e
+    invariante ante traslación, rotación y escala. Una simetría exacta que
+    empareja vértices produce cero; exigir un valor positivo evita prismas,
+    pirámides regulares y simetrías de reflexión/rotación visualmente fuertes.
+    """
+
+    points = np.asarray(vertices, dtype=float)
+    if points.ndim != 2 or points.shape[0] < 3 or points.shape[1] not in (2, 3):
+        raise ValueError("vertices must be an (n, 2) or (n, 3) array")
+    centered = points - np.mean(points, axis=0)
+    radii = np.linalg.norm(centered, axis=1)
+    mean_radius = float(np.mean(radii))
+    if not np.isfinite(mean_radius) or mean_radius <= _EPS:
+        raise ValueError("radial separation is undefined for collapsed vertices")
+    differences = np.abs(radii[:, None] - radii[None, :])
+    upper = differences[np.triu_indices(len(radii), 1)]
+    return float(np.min(upper) / mean_radius)
 
 
 def _target_ratio(
@@ -670,7 +721,8 @@ def generate_shape(
     min_face_area: float = 0.0,
     minimum_irregularity: float = 0.06,
     minimum_parallel_angle_degrees: float = 2.0,
-    max_regeneration_attempts: int = 64,
+    minimum_radial_separation_ratio: float = 0.0,
+    max_regeneration_attempts: int = 256,
 ) -> ConvexParticle:
     """Genera una partícula convexa desde un mapeo o una muestra estructurada.
 
@@ -740,6 +792,13 @@ def generate_shape(
         raise ValueError(
             "minimum_parallel_angle_degrees must be finite and in [0, 90)"
         )
+    if (
+        not np.isfinite(minimum_radial_separation_ratio)
+        or minimum_radial_separation_ratio < 0.0
+    ):
+        raise ValueError(
+            "minimum_radial_separation_ratio must be finite and non-negative"
+        )
     lower_vertices, upper_vertices = vertex_count_range
     if lower_vertices < 3 or upper_vertices < lower_vertices:
         raise ValueError("invalid vertex_count_range")
@@ -751,7 +810,7 @@ def generate_shape(
         raise ValueError("max_regeneration_attempts must be positive")
 
     last_feature: tuple[float, float | None] | None = None
-    last_quality: tuple[float, float] | None = None
+    last_quality: tuple[float, float, float] | None = None
     for _ in range(max_regeneration_attempts):
         try:
             if dimension == 2:
@@ -780,10 +839,13 @@ def generate_shape(
             continue
         irregularity = shape_irregularity_index(vertices, facets)
         parallel_angle = minimum_parallel_separation_degrees(vertices, facets)
-        last_quality = (irregularity, parallel_angle)
+        radial_separation = radial_symmetry_break_index(vertices)
+        last_quality = (irregularity, parallel_angle, radial_separation)
         if irregularity + _EPS < minimum_irregularity:
             continue
         if parallel_angle + _EPS < minimum_parallel_angle_degrees:
+            continue
+        if radial_separation + _EPS < minimum_radial_separation_ratio:
             continue
         measured_ratio = measure_aspect_ratio(vertices)
         ratio_tolerance = 2.0e-12 * max(1.0, ratio)
@@ -809,7 +871,7 @@ def generate_shape(
     raise ShapeGenerationError(
         "could not satisfy feature/aspect/irregularity constraints after "
         f"{max_regeneration_attempts} attempts; last minimum features={last_feature}; "
-        f"last irregularity/parallel-angle={last_quality}"
+        f"last irregularity/parallel-angle/radial-separation={last_quality}"
     )
 
 

@@ -21,6 +21,7 @@ from external_postprocess.shape_generation import (
     generate_shape,
     generate_shapes,
     minimum_parallel_separation_degrees,
+    radial_symmetry_break_index,
     polygon_area,
     polygon_signed_area,
     polyhedron_signed_volume,
@@ -298,6 +299,7 @@ def test_all_controlled_shapes_are_measurably_irregular_without_parallel_feature
             radial_jitter=0.28,
             minimum_irregularity=0.12,
             minimum_parallel_angle_degrees=4.0,
+            minimum_radial_separation_ratio=0.002,
             max_regeneration_attempts=128,
         )
         for seed in range(40)
@@ -315,6 +317,33 @@ def test_all_controlled_shapes_are_measurably_irregular_without_parallel_feature
         minimum_parallel_separation_degrees(particle.vertices, particle.facets)
         for particle in particles
     ) >= 4.0
+    assert min(
+        radial_symmetry_break_index(particle.vertices)
+        for particle in particles
+    ) >= 0.002
+
+
+def test_radial_separation_rejects_a_visually_symmetric_square_pyramid():
+    vertices = np.asarray(
+        [
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [0.0, 0.0, 2.0],
+        ]
+    )
+    facets = (
+        (0, 3, 2, 1),
+        (0, 1, 4),
+        (1, 2, 4),
+        (2, 3, 4),
+        (3, 0, 4),
+    )
+
+    assert shape_irregularity_index(vertices, facets) > 0.12
+    assert radial_symmetry_break_index(vertices) == pytest.approx(0.0)
+    assert minimum_parallel_separation_degrees(vertices, facets) == pytest.approx(0.0)
 
 
 def test_cached_unique_edge_directions_match_full_edge_sat_and_penetration():

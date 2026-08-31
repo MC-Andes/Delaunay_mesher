@@ -8,6 +8,7 @@ import csv
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 from typing import Any, Mapping, Sequence
@@ -19,10 +20,19 @@ if str(REPOSITORY) not in sys.path:
 
 from external_postprocess.campaign import expand_campaign  # noqa: E402
 from external_postprocess.config import load_config  # noqa: E402
+from external_postprocess.irregular_campaign import (  # noqa: E402
+    PRODUCTION_CONFIG_SHA256,
+)
+from external_postprocess.packing.scale_relaxation import (  # noqa: E402
+    RELAXED_UNIFORM_SCALE,
+)
 
 
 DEFAULT_CONFIG_2D = REPOSITORY / "examples/external_campaign_irregular_2d.json"
-DEFAULT_CONFIG_3D = REPOSITORY / "examples/external_campaign_irregular_3d_w100.json"
+DEFAULT_CONFIG_3D = (
+    REPOSITORY
+    / "examples/external_campaign_irregular_3d_w100_pybullet_sqp_exact.json"
+)
 SHARED_KEYS = (
     "master_seed",
     "units",
@@ -52,15 +62,97 @@ def _sha256(path: Path) -> str:
 def _read_json(path: Path) -> Mapping[str, Any]:
     if path.is_symlink() or not path.is_file():
         raise IrregularCampaignAuditError(f"JSON requerido no disponible: {path}")
-    value = json.loads(path.read_text(encoding="utf-8"))
+    def strict_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise IrregularCampaignAuditError(f"clave JSON duplicada en {path}: {key}")
+            result[key] = value
+        return result
+
+    def reject_constant(value: str) -> None:
+        raise IrregularCampaignAuditError(f"número JSON no finito en {path}: {value}")
+
+    value = json.loads(
+        path.read_text(encoding="utf-8"),
+        object_pairs_hook=strict_object,
+        parse_constant=reject_constant,
+    )
     if not isinstance(value, Mapping):
         raise IrregularCampaignAuditError(f"JSON raíz no es objeto: {path}")
     return value
 
 
+def _finite(value: Any, *, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise IrregularCampaignAuditError(f"{label} no es numérico")
+    try:
+        result = float(value)
+    except ValueError as exc:
+        raise IrregularCampaignAuditError(f"{label} no es numérico") from exc
+    if not math.isfinite(result):
+        raise IrregularCampaignAuditError(f"{label} no es finito")
+    return result
+
+
+def _verify_completion(case_root: Path, row: Mapping[str, str]) -> None:
+    completion = _read_json(case_root / "audit/completion_record.json")
+    if completion.get("row") != row:
+        raise IrregularCampaignAuditError(
+            f"registro de terminación difiere del resumen en {case_root.name}"
+        )
+    files = completion.get("files")
+    if not isinstance(files, Mapping) or not files:
+        raise IrregularCampaignAuditError(
+            f"inventario de terminación ausente en {case_root.name}"
+        )
+    for relative, expected in files.items():
+        if not isinstance(relative, str):
+            raise IrregularCampaignAuditError("ruta inválida en inventario de terminación")
+        pure = Path(relative)
+        if pure.is_absolute() or ".." in pure.parts:
+            raise IrregularCampaignAuditError("ruta insegura en inventario de terminación")
+        if _sha256(case_root / pure) != expected:
+            raise IrregularCampaignAuditError(
+                f"artefacto modificado en {case_root.name}: {relative}"
+            )
+
+
+def _validate_manifest(
+    root: Path, config: Any, expected_ids: Sequence[str], *, exact_contacts: bool
+) -> str:
+    path = root / "campaign_manifest.json"
+    manifest = _read_json(path)
+    if (
+        manifest.get("selected_case_count") != 72
+        or manifest.get("successful_case_count") != 72
+        or manifest.get("failed_case_count") != 0
+        or manifest.get("selected_case_ids") != list(expected_ids)
+        or manifest.get("resolved_config")
+        != _json_normalized(config.to_dict())
+    ):
+        raise IrregularCampaignAuditError(f"manifiesto incompleto o divergente: {root}")
+    if exact_contacts:
+        gate = manifest.get("gate_e_execution")
+        if (
+            not isinstance(gate, Mapping)
+            or gate.get("mode") != "authorized_campaign"
+            or gate.get("campaign_execution_allowed") is not True
+            or gate.get("provenance") != "irregular_gate_a_authorized_production"
+        ):
+            raise IrregularCampaignAuditError(
+                "la campaña 3D no demuestra autorización irregular"
+            )
+    return _sha256(path)
+
+
 def _shared_contract(config: Any) -> dict[str, Any]:
     resolved = config.to_dict()
     return {key: resolved[key] for key in SHARED_KEYS}
+
+
+def _json_normalized(value: Any) -> Any:
+    return json.loads(json.dumps(value, sort_keys=True))
 
 
 def _summary(root: Path, expected_ids: Sequence[str]) -> dict[str, dict[str, str]]:
@@ -90,19 +182,70 @@ def _audit_campaign(
     rows = _summary(root, expected_ids)
     minimum_irregularity = float(config.shape_generation["minimum_irregularity"])
     minimum_angle = float(config.shape_generation["minimum_parallel_angle_degrees"])
+    minimum_radial = float(
+        config.shape_generation["minimum_radial_separation_ratio"]
+    )
     face_lower, face_upper = config.shape_generation["face_count_range"]
     observed_irregularities: list[float] = []
     observed_angles: list[float] = []
+    observed_radial: list[float] = []
+    cases = {case.case_id: case for case in expand_campaign(config)}
     for case_id in expected_ids:
+        row = rows[case_id]
+        case = cases[case_id]
+        requested = _finite(
+            row.get("requested_aggregate_fraction"),
+            label=f"fracción solicitada {case_id}",
+        )
+        realized = _finite(
+            row.get("realized_aggregate_fraction"),
+            label=f"fracción realizada {case_id}",
+        )
+        expected_fraction = float(
+            config.coarse_aggregate[case.coarse_aggregate_code]
+        )
+        if requested != expected_fraction or abs(realized - requested) > config.sampling_tolerance:
+            raise IrregularCampaignAuditError(
+                f"fracción solicitada/realizada inválida en {case_id}: "
+                f"{requested}, {realized}"
+            )
+        case_root = root / "cases" / case_id
+        _verify_completion(case_root, row)
+        resolved = _read_json(case_root / "audit/resolved_config.json")
+        for key, expected in _json_normalized(config.to_dict()).items():
+            if resolved.get(key) != expected:
+                raise IrregularCampaignAuditError(
+                    f"configuración resuelta divergente en {case_id}: {key}"
+                )
+        resolved_case = resolved.get("case")
+        if not isinstance(resolved_case, Mapping) or resolved_case.get("seed") != case.seed:
+            raise IrregularCampaignAuditError(
+                f"identidad/semilla resuelta divergente en {case_id}"
+            )
         report = _read_json(root / "cases" / case_id / "audit/validation_report.json")
         geometry = report.get("geometry")
         if report.get("valid") is not True or not isinstance(geometry, Mapping):
             raise IrregularCampaignAuditError(f"validación inválida en {case_id}")
-        irregularity = float(geometry.get("minimum_shape_irregularity", -1.0))
-        angle = float(geometry.get("minimum_parallel_separation_degrees", -1.0))
-        if irregularity < minimum_irregularity or angle < minimum_angle:
+        irregularity = _finite(
+            geometry.get("minimum_shape_irregularity"),
+            label=f"irregularidad {case_id}",
+        )
+        angle = _finite(
+            geometry.get("minimum_parallel_separation_degrees"),
+            label=f"separación angular {case_id}",
+        )
+        radial = _finite(
+            geometry.get("minimum_radial_separation_ratio"),
+            label=f"separación radial {case_id}",
+        )
+        if (
+            irregularity < minimum_irregularity
+            or angle < minimum_angle
+            or radial < minimum_radial
+        ):
             raise IrregularCampaignAuditError(
-                f"calidad irregular insuficiente en {case_id}: {irregularity}, {angle}°"
+                f"calidad irregular insuficiente en {case_id}: "
+                f"{irregularity}, {angle}°, {radial}"
             )
         if (
             int(geometry.get("minimum_particle_face_count", -1)) < face_lower
@@ -111,26 +254,38 @@ def _audit_campaign(
             raise IrregularCampaignAuditError(f"conteo de caras fuera de rango en {case_id}")
         observed_irregularities.append(irregularity)
         observed_angles.append(angle)
+        observed_radial.append(radial)
         if exact_contacts:
-            row = rows[case_id]
-            if row.get("placement_backend") != "pybullet_sqp_exact" or any(
-                float(row.get(field, "nan")) != 0.0
-                for field in (
-                    "contact_count",
-                    "wall_contact_count",
-                    "sum_delta_squared",
-                    "maximum_penetration",
+            scale = _finite(
+                row.get("final_uniform_scale"), label=f"escala final {case_id}"
+            )
+            if (
+                row.get("placement_backend") != "pybullet_sqp_exact"
+                or scale not in (1.0, RELAXED_UNIFORM_SCALE)
+                or any(
+                    _finite(row.get(field), label=f"{field} {case_id}") != 0.0
+                    for field in (
+                        "contact_count",
+                        "wall_contact_count",
+                        "sum_delta_squared",
+                        "maximum_penetration",
+                    )
                 )
             ):
                 raise IrregularCampaignAuditError(
                     f"métricas terminales 3D no nulas en {case_id}"
                 )
+    manifest_sha256 = _validate_manifest(
+        root, config, expected_ids, exact_contacts=exact_contacts
+    )
     return {
         "root": str(root),
         "successful_case_count": len(rows),
         "minimum_shape_irregularity": min(observed_irregularities),
         "minimum_parallel_separation_degrees": min(observed_angles),
+        "minimum_radial_separation_ratio": min(observed_radial),
         "summary_sha256": _sha256(root / "campaign_summary.csv"),
+        "manifest_sha256": manifest_sha256,
     }
 
 
@@ -168,6 +323,10 @@ def audit_pair(
             "deben proporcionarse ambas raíces de campaña o ninguna"
         )
     if campaign_2d is not None and campaign_3d is not None:
+        if _sha256(config_3d_path) != PRODUCTION_CONFIG_SHA256:
+            raise IrregularCampaignAuditError(
+                "la campaña 3D completa requiere la configuración exacta sellada"
+            )
         expected_ids = tuple(case.case_id for case in cases_2d)
         audit_2d = _audit_campaign(
             campaign_2d, expected_ids, config_2d, exact_contacts=False
@@ -178,9 +337,15 @@ def audit_pair(
         summary_2d = _summary(campaign_2d, expected_ids)
         summary_3d = _summary(campaign_3d, expected_ids)
         for case_id in expected_ids:
-            if summary_2d[case_id]["requested_aggregate_fraction"] != summary_3d[case_id][
-                "requested_aggregate_fraction"
-            ]:
+            requested_2d = _finite(
+                summary_2d[case_id]["requested_aggregate_fraction"],
+                label=f"objetivo 2D {case_id}",
+            )
+            requested_3d = _finite(
+                summary_3d[case_id]["requested_aggregate_fraction"],
+                label=f"objetivo 3D {case_id}",
+            )
+            if requested_2d != requested_3d:
                 raise IrregularCampaignAuditError(
                     f"objetivo de agregado 2D/3D difiere en {case_id}"
                 )

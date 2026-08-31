@@ -184,10 +184,15 @@ def _reject_official_campaign_outdir(
 ) -> None:
     repository = repository_root.resolve(strict=True)
     candidate = Path(outdir).expanduser().resolve(strict=False)
-    official = (repository / "output" / "external_campaign_3d_w100").resolve(
-        strict=False
+    officials = (
+        (repository / "output" / "external_campaign_3d_w100").resolve(
+            strict=False
+        ),
+        (
+            repository / "output" / "external_campaign_irregular_3d_w100"
+        ).resolve(strict=False),
     )
-    if candidate == official or official in candidate.parents:
+    if any(candidate == official or official in candidate.parents for official in officials):
         raise PackingBenchmarkError(
             "packing_benchmark cannot write in the official campaign tree"
         )

@@ -207,7 +207,8 @@
       1.35
     ],
     "minimum_irregularity": 0.12,
-    "minimum_parallel_angle_degrees": 4
+    "minimum_parallel_angle_degrees": 4,
+    "minimum_radial_separation_ratio": 0.002
   },
   "placement": {
     "max_attempts_per_particle": 2000,

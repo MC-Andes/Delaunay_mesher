@@ -25,6 +25,7 @@ from external_postprocess.gate_e_authorization import (
     validate_gate_e_authorization,
     verify_authorized_historical_inventory,
 )
+from external_postprocess.irregular_campaign import CANARY_ROOT_RELATIVE
 from external_postprocess.packing.gate_d_summary import (
     CANONICAL_CONFIG_SHA256,
     GATE_D_CASES,
@@ -699,7 +700,7 @@ def test_production_cli_allows_only_fresh_explicit_canary_before_sampling(
         cli_module.generate_campaign_command(args)
 
 
-def test_irregular_exact_backend_allows_only_gate_a_canary_until_new_authorization(
+def test_irregular_exact_backend_allows_final_gate_a_canary_and_rejects_invalid_authorization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = (
@@ -709,7 +710,7 @@ def test_irregular_exact_backend_allows_only_gate_a_canary_until_new_authorizati
     parser = cli_module.build_parser()
     outdir = (
         ROOT
-        / "output/packing_research/irregular/gate_a/cli_canaries"
+        / CANARY_ROOT_RELATIVE
         / "CA2_A2_G1_R01_run99"
     )
     assert not outdir.exists()
@@ -748,7 +749,10 @@ def test_irregular_exact_backend_allows_only_gate_a_canary_until_new_authorizati
             str(ROOT / "not-issued.json"),
         ]
     )
-    with pytest.raises(cli_module.ExternalPostprocessError, match="irregular.*Puerta E"):
+    with pytest.raises(
+        cli_module.ExternalPostprocessError,
+        match="Autorización irregular de Puerta E rechazada",
+    ):
         cli_module.generate_campaign_command(full)
 
 

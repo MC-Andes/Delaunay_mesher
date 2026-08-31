@@ -107,12 +107,16 @@ def test_irregular_shape_quality_constraints_are_validated_and_roundtrip():
             "radial_jitter": 0.28,
             "minimum_irregularity": 0.12,
             "minimum_parallel_angle_degrees": 4.0,
+            "minimum_radial_separation_ratio": 0.002,
         }
     )
     config = CampaignConfig.from_mapping(raw)
 
     assert config.shape_generation["minimum_irregularity"] == pytest.approx(0.12)
     assert config.shape_generation["minimum_parallel_angle_degrees"] == pytest.approx(4.0)
+    assert config.shape_generation["minimum_radial_separation_ratio"] == pytest.approx(
+        0.002
+    )
     assert CampaignConfig.from_mapping(config.to_dict()).to_dict() == config.to_dict()
 
     raw["shape_generation"]["minimum_irregularity"] = -0.01
@@ -122,6 +126,11 @@ def test_irregular_shape_quality_constraints_are_validated_and_roundtrip():
     raw = CampaignConfig.default().to_dict()
     raw["shape_generation"]["minimum_parallel_angle_degrees"] = 90.0
     with pytest.raises(ConfigError, match="minimum_parallel_angle_degrees"):
+        CampaignConfig.from_mapping(raw)
+
+    raw = CampaignConfig.default().to_dict()
+    raw["shape_generation"]["minimum_radial_separation_ratio"] = -0.001
+    with pytest.raises(ConfigError, match="minimum_radial_separation_ratio"):
         CampaignConfig.from_mapping(raw)
 
 

@@ -13,6 +13,7 @@ import numpy as np
 
 from .shape_generation import (
     minimum_parallel_separation_degrees,
+    radial_symmetry_break_index,
     shape_irregularity_index,
 )
 
@@ -159,6 +160,7 @@ def validate_geometry(
     minimum_feature_size: float = 0.0,
     minimum_irregularity: float = 0.0,
     minimum_parallel_angle_degrees: float = 0.0,
+    minimum_radial_separation_ratio: float = 0.0,
 ) -> dict[str, Any]:
     """Valida medidas, formas, contención, solape y clases de aspecto."""
 
@@ -186,6 +188,13 @@ def validate_geometry(
         raise ValidationError(
             "minimum_parallel_angle_degrees debe estar en [0, 90)"
         )
+    if (
+        not math.isfinite(minimum_radial_separation_ratio)
+        or minimum_radial_separation_ratio < 0.0
+    ):
+        raise ValidationError(
+            "minimum_radial_separation_ratio debe ser finito y no negativo"
+        )
     problems: list[str] = []
     measures: list[float] = []
     aspect_ratios: list[float] = []
@@ -194,6 +203,7 @@ def validate_geometry(
     minimum_face_areas: list[float] = []
     irregularities: list[float] = []
     parallel_angles: list[float] = []
+    radial_separations: list[float] = []
     for ordinal, particle in enumerate(particles, start=1):
         particle_id = int(_value(particle, "particle_id", ordinal))
         vertices = _vertices(particle)
@@ -219,6 +229,9 @@ def validate_geometry(
             parallel_angle = minimum_parallel_separation_degrees(
                 np.asarray(vertices, dtype=float), facets
             )
+            radial_separation = radial_symmetry_break_index(
+                np.asarray(vertices, dtype=float)
+            )
         except ValueError as exc:
             problems.append(
                 f"particle {particle_id}: diagnóstico de irregularidad inválido ({exc})"
@@ -226,6 +239,7 @@ def validate_geometry(
         else:
             irregularities.append(irregularity)
             parallel_angles.append(parallel_angle)
+            radial_separations.append(radial_separation)
             if irregularity + overlap_tolerance < minimum_irregularity:
                 problems.append(
                     f"particle {particle_id}: irregularidad {irregularity:.8g} < "
@@ -235,6 +249,15 @@ def validate_geometry(
                 problems.append(
                     f"particle {particle_id}: separación angular mínima "
                     f"{parallel_angle:.8g}° < {minimum_parallel_angle_degrees:.8g}°"
+                )
+            if (
+                radial_separation + overlap_tolerance
+                < minimum_radial_separation_ratio
+            ):
+                problems.append(
+                    f"particle {particle_id}: separación radial mínima "
+                    f"{radial_separation:.8g} < "
+                    f"{minimum_radial_separation_ratio:.8g}"
                 )
         for point in vertices:
             if any(value < -overlap_tolerance or value > domain[axis] + overlap_tolerance for axis, value in enumerate(point)):
@@ -382,6 +405,12 @@ def validate_geometry(
         "minimum_parallel_separation_degrees": min(parallel_angles, default=None),
         "required_minimum_parallel_angle_degrees": (
             minimum_parallel_angle_degrees
+        ),
+        "minimum_radial_separation_ratio": min(
+            radial_separations, default=None
+        ),
+        "required_minimum_radial_separation_ratio": (
+            minimum_radial_separation_ratio
         ),
         "minimum_edge_length": min(minimum_edges, default=None),
         "minimum_face_area": min(minimum_face_areas, default=None),
