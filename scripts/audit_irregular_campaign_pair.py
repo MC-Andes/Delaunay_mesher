@@ -24,7 +24,29 @@ from external_postprocess.cli import (  # noqa: E402
 )
 from external_postprocess.config import load_config  # noqa: E402
 from external_postprocess.irregular_campaign import (  # noqa: E402
-    PRODUCTION_CONFIG_SHA256,
+    AUTHORIZATION_RELATIVE as AUTHORIZATION_3D_RELATIVE,
+    OFFICIAL_CAMPAIGN_RELATIVE as OFFICIAL_CAMPAIGN_3D_RELATIVE,
+    PRODUCTION_CONFIG_RELATIVE as PRODUCTION_CONFIG_3D_RELATIVE,
+    PRODUCTION_CONFIG_SHA256 as PRODUCTION_CONFIG_3D_SHA256,
+)
+from external_postprocess.irregular_campaign_2d import (  # noqa: E402
+    AUTHORIZATION_RELATIVE as AUTHORIZATION_2D_RELATIVE,
+    OFFICIAL_CAMPAIGN_RELATIVE as OFFICIAL_CAMPAIGN_2D_RELATIVE,
+    PRODUCTION_CONFIG_RELATIVE as PRODUCTION_CONFIG_2D_RELATIVE,
+    PRODUCTION_CONFIG_SHA256 as PRODUCTION_CONFIG_2D_SHA256,
+)
+from external_postprocess.irregular_gate_2d_authorization import (  # noqa: E402
+    BACKEND as BACKEND_2D,
+    IrregularGate2DAuthorizationError,
+    validate_irregular_gate_2d_authorization,
+    verify_irregular_authorized_campaign_results_2d,
+)
+from external_postprocess.irregular_gate_e_authorization import (  # noqa: E402
+    BACKEND as BACKEND_3D,
+    IrregularGateEAuthorizationError,
+    _verify_completion_files,
+    validate_irregular_gate_e_authorization,
+    verify_irregular_authorized_campaign_results,
 )
 from external_postprocess.packing.scale_relaxation import (  # noqa: E402
     RELAXED_UNIFORM_SCALE,
@@ -104,25 +126,21 @@ def _verify_completion(case_root: Path, row: Mapping[str, str]) -> None:
         raise IrregularCampaignAuditError(
             f"registro de terminación difiere del resumen en {case_root.name}"
         )
-    files = completion.get("files")
-    if not isinstance(files, Mapping) or not files:
+    try:
+        _verify_completion_files(case_root, completion)
+    except IrregularGateEAuthorizationError as exc:
         raise IrregularCampaignAuditError(
-            f"inventario de terminación ausente en {case_root.name}"
-        )
-    for relative, expected in files.items():
-        if not isinstance(relative, str):
-            raise IrregularCampaignAuditError("ruta inválida en inventario de terminación")
-        pure = Path(relative)
-        if pure.is_absolute() or ".." in pure.parts:
-            raise IrregularCampaignAuditError("ruta insegura en inventario de terminación")
-        if _sha256(case_root / pure) != expected:
-            raise IrregularCampaignAuditError(
-                f"artefacto modificado en {case_root.name}: {relative}"
-            )
+            f"árbol de terminación inválido en {case_root.name}: {exc}"
+        ) from exc
 
 
 def _validate_manifest(
-    root: Path, config: Any, expected_ids: Sequence[str], *, exact_contacts: bool
+    root: Path,
+    config: Any,
+    expected_ids: Sequence[str],
+    *,
+    authorization_sha256: str,
+    authorization_provenance: str,
 ) -> str:
     path = root / "campaign_manifest.json"
     manifest = _read_json(path)
@@ -135,23 +153,28 @@ def _validate_manifest(
         != _json_normalized(config.to_dict())
     ):
         raise IrregularCampaignAuditError(f"manifiesto incompleto o divergente: {root}")
-    if exact_contacts:
-        gate = manifest.get("gate_e_execution")
-        if (
-            not isinstance(gate, Mapping)
-            or gate.get("mode") != "authorized_campaign"
-            or gate.get("campaign_execution_allowed") is not True
-            or gate.get("provenance") != "irregular_gate_a_authorized_production"
-        ):
-            raise IrregularCampaignAuditError(
-                "la campaña 3D no demuestra autorización irregular"
-            )
+    gate = manifest.get("gate_e_execution")
+    if (
+        not isinstance(gate, Mapping)
+        or gate.get("mode") != "authorized_campaign"
+        or gate.get("campaign_execution_allowed") is not True
+        or gate.get("authorization_file_sha256") != authorization_sha256
+        or gate.get("protected_case_ids") != []
+        or gate.get("provenance") != authorization_provenance
+    ):
+        raise IrregularCampaignAuditError(
+            f"{root} no demuestra la autorización irregular exacta"
+        )
     return _sha256(path)
 
 
 def _shared_contract(config: Any) -> dict[str, Any]:
     resolved = config.to_dict()
-    return {key: resolved[key] for key in SHARED_KEYS}
+    contract = {key: resolved[key] for key in SHARED_KEYS}
+    shape_generation = dict(contract["shape_generation"])
+    shape_generation.pop("polyhedron_strategy", None)
+    contract["shape_generation"] = shape_generation
+    return contract
 
 
 def _json_normalized(value: Any) -> Any:
@@ -180,7 +203,9 @@ def _audit_campaign(
     expected_ids: Sequence[str],
     config: Any,
     *,
-    exact_contacts: bool,
+    expected_backend: str,
+    authorization_sha256: str,
+    authorization_provenance: str,
 ) -> dict[str, Any]:
     rows = _summary(root, expected_ids)
     minimum_irregularity = float(config.shape_generation["minimum_irregularity"])
@@ -192,6 +217,8 @@ def _audit_campaign(
     observed_irregularities: list[float] = []
     observed_angles: list[float] = []
     observed_radial: list[float] = []
+    observed_unique_fractions: list[float] = []
+    observed_maximum_multiplicities: list[int] = []
     cases = {case.case_id: case for case in expand_campaign(config)}
     for case_id in expected_ids:
         row = rows[case_id]
@@ -255,11 +282,39 @@ def _audit_campaign(
             or int(geometry.get("maximum_particle_face_count", face_upper + 1)) > face_upper
         ):
             raise IrregularCampaignAuditError(f"conteo de caras fuera de rango en {case_id}")
+        diversity = geometry.get("shape_diversity")
+        if not isinstance(diversity, Mapping) or diversity.get("valid") is not True:
+            raise IrregularCampaignAuditError(
+                f"validación de diversidad ausente o fallida en {case_id}"
+            )
+        unique_fraction = _finite(
+            diversity.get("unique_fingerprint_fraction"),
+            label=f"fracción de huellas únicas {case_id}",
+        )
+        maximum_multiplicity = diversity.get("maximum_fingerprint_multiplicity")
+        distinct_face_counts = diversity.get("distinct_face_counts")
+        distinct_irregularity_count = diversity.get("distinct_irregularity_count")
+        if (
+            unique_fraction < 0.99
+            or isinstance(maximum_multiplicity, bool)
+            or not isinstance(maximum_multiplicity, int)
+            or maximum_multiplicity > 2
+            or not isinstance(distinct_face_counts, list)
+            or len(distinct_face_counts) < 2
+            or isinstance(distinct_irregularity_count, bool)
+            or not isinstance(distinct_irregularity_count, int)
+            or distinct_irregularity_count < 2
+        ):
+            raise IrregularCampaignAuditError(
+                f"diversidad geométrica insuficiente en {case_id}"
+            )
         observed_irregularities.append(irregularity)
         observed_angles.append(angle)
         observed_radial.append(radial)
-        if exact_contacts:
-            placement = _read_json(case_root / "audit/placement_report.json")
+        observed_unique_fractions.append(unique_fraction)
+        observed_maximum_multiplicities.append(maximum_multiplicity)
+        placement = _read_json(case_root / "audit/placement_report.json")
+        if expected_backend == BACKEND_3D:
             try:
                 _validate_pybullet_sqp_exact_report(placement)
             except ValueError as exc:
@@ -269,31 +324,39 @@ def _audit_campaign(
             scale = _finite(
                 row.get("final_uniform_scale"), label=f"escala final {case_id}"
             )
-            if (
-                row.get("placement_backend") != "pybullet_sqp_exact"
-                or placement.get("backend") != "pybullet_sqp_exact"
-                or scale not in (1.0, RELAXED_UNIFORM_SCALE)
-                or placement.get("final_uniform_scale") != scale
-                or any(
-                    _finite(row.get(field), label=f"{field} {case_id}") != 0.0
-                    or _finite(
-                        placement.get(field),
-                        label=f"placement.{field} {case_id}",
-                    )
-                    != 0.0
-                    for field in (
-                        "contact_count",
-                        "wall_contact_count",
-                        "sum_delta_squared",
-                        "maximum_penetration",
-                    )
-                )
-            ):
+            if scale not in (1.0, RELAXED_UNIFORM_SCALE) or placement.get(
+                "final_uniform_scale"
+            ) != scale:
                 raise IrregularCampaignAuditError(
-                    f"métricas terminales 3D no nulas en {case_id}"
+                    f"escala terminal 3D inválida en {case_id}"
                 )
+        if (
+            row.get("placement_backend") != expected_backend
+            or placement.get("backend") != expected_backend
+            or any(
+                _finite(row.get(field), label=f"{field} {case_id}") != 0.0
+                or _finite(
+                    placement.get(field),
+                    label=f"placement.{field} {case_id}",
+                )
+                != 0.0
+                for field in (
+                    "contact_count",
+                    "wall_contact_count",
+                    "sum_delta_squared",
+                    "maximum_penetration",
+                )
+            )
+        ):
+            raise IrregularCampaignAuditError(
+                f"backend o métricas terminales no válidos en {case_id}"
+            )
     manifest_sha256 = _validate_manifest(
-        root, config, expected_ids, exact_contacts=exact_contacts
+        root,
+        config,
+        expected_ids,
+        authorization_sha256=authorization_sha256,
+        authorization_provenance=authorization_provenance,
     )
     return {
         "root": str(root),
@@ -301,6 +364,10 @@ def _audit_campaign(
         "minimum_shape_irregularity": min(observed_irregularities),
         "minimum_parallel_separation_degrees": min(observed_angles),
         "minimum_radial_separation_ratio": min(observed_radial),
+        "minimum_unique_shape_fingerprint_fraction": min(observed_unique_fractions),
+        "maximum_shape_fingerprint_multiplicity": max(
+            observed_maximum_multiplicities
+        ),
         "summary_sha256": _sha256(root / "campaign_summary.csv"),
         "manifest_sha256": manifest_sha256,
     }
@@ -340,16 +407,67 @@ def audit_pair(
             "deben proporcionarse ambas raíces de campaña o ninguna"
         )
     if campaign_2d is not None and campaign_3d is not None:
-        if _sha256(config_3d_path) != PRODUCTION_CONFIG_SHA256:
+        if _sha256(config_2d_path) != PRODUCTION_CONFIG_2D_SHA256:
+            raise IrregularCampaignAuditError(
+                "la campaña 2D completa requiere la configuración exacta sellada"
+            )
+        if _sha256(config_3d_path) != PRODUCTION_CONFIG_3D_SHA256:
             raise IrregularCampaignAuditError(
                 "la campaña 3D completa requiere la configuración exacta sellada"
             )
+        repository_2d = config_2d_path.resolve().parents[1]
+        repository_3d = config_3d_path.resolve().parents[1]
+        if repository_2d != repository_3d:
+            raise IrregularCampaignAuditError(
+                "las configuraciones productivas no pertenecen al mismo repositorio"
+            )
+        try:
+            authorization_2d = validate_irregular_gate_2d_authorization(
+                authorization_path=AUTHORIZATION_2D_RELATIVE.as_posix(),
+                repository_root=repository_2d,
+                production_config=PRODUCTION_CONFIG_2D_RELATIVE.as_posix(),
+                campaign_outdir=OFFICIAL_CAMPAIGN_2D_RELATIVE.as_posix(),
+                backend=BACKEND_2D,
+            )
+            authorization_3d = validate_irregular_gate_e_authorization(
+                authorization_path=AUTHORIZATION_3D_RELATIVE.as_posix(),
+                repository_root=repository_3d,
+                production_config=PRODUCTION_CONFIG_3D_RELATIVE.as_posix(),
+                campaign_outdir=OFFICIAL_CAMPAIGN_3D_RELATIVE.as_posix(),
+                backend=BACKEND_3D,
+            )
+        except (IrregularGate2DAuthorizationError, IrregularGateEAuthorizationError) as exc:
+            raise IrregularCampaignAuditError(
+                f"la autorización productiva emparejada no es válida: {exc}"
+            ) from exc
+        authorization_2d["mode"] = "authorized_campaign"
+        authorization_3d["mode"] = "authorized_campaign"
         expected_ids = tuple(case.case_id for case in cases_2d)
         audit_2d = _audit_campaign(
-            campaign_2d, expected_ids, config_2d, exact_contacts=False
+            campaign_2d,
+            expected_ids,
+            config_2d,
+            expected_backend=BACKEND_2D,
+            authorization_sha256=authorization_2d["authorization_file_sha256"],
+            authorization_provenance="irregular_2d_gate_authorized_production",
         )
         audit_3d = _audit_campaign(
-            campaign_3d, expected_ids, config_3d, exact_contacts=True
+            campaign_3d,
+            expected_ids,
+            config_3d,
+            expected_backend=BACKEND_3D,
+            authorization_sha256=authorization_3d["authorization_file_sha256"],
+            authorization_provenance="irregular_gate_a_authorized_production",
+        )
+        verify_irregular_authorized_campaign_results_2d(
+            authorization=authorization_2d,
+            repository_root=repository_2d,
+            campaign_outdir=campaign_2d,
+        )
+        verify_irregular_authorized_campaign_results(
+            authorization=authorization_3d,
+            repository_root=repository_3d,
+            campaign_outdir=campaign_3d,
         )
         summary_2d = _summary(campaign_2d, expected_ids)
         summary_3d = _summary(campaign_3d, expected_ids)

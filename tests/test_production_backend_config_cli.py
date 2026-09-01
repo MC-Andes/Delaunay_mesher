@@ -42,13 +42,63 @@ def _production_mapping(*, dimension: int = 3) -> dict[str, object]:
 def _valid_terminal_report() -> dict[str, object]:
     report: dict[str, object] = {
         "backend": "pybullet_sqp_exact",
-        "algorithm_version": "pybullet_sqp_exact/2",
+        "algorithm_version": "pybullet_sqp_exact/4",
         "success": True,
+        "particle_count": 1,
+        "requested_count": 1,
+        "placed_count": 1,
+        "seed": 77,
+        "box_lower": [0.0, 0.0, 0.0],
+        "box_upper": [20.0, 20.0, 20.0],
+        "clearance": 0.0,
+        "tolerance": 1.0e-9,
+        "pipeline": {
+            "initializer": "certified_zero_contact_global_layers_maxrect",
+        },
+        "initialization": {
+            "strategy": "deterministic_global_layers_maxrect",
+            "placement_seed": 77,
+            "sat_separated_growth": None,
+            "slot_capacity_gate": {
+                "valid": True,
+                "strategy": "deterministic_global_layers_maxrect",
+                "dimension": 3,
+                "particle_count": 1,
+                "seed": 77,
+                "box_lower": [0.0, 0.0, 0.0],
+                "box_upper": [20.0, 20.0, 20.0],
+                "slot_region_lower": [0.0, 0.0, 0.0],
+                "slot_region_upper": [20.0, 20.0, 20.0],
+                "separation": 0.0,
+                "tolerance": 1.0e-9,
+                "aabb_inside_container": True,
+                "aabb_pairwise_interior_disjoint": True,
+                "deterministic_ordering_by_particle_id": True,
+                "maxrect_capacity_gate": True,
+                "certified_pairwise_aabb_separation": 0.0,
+                "certified_wall_clearance": 0.0,
+                "layer_count": 1,
+                "layer_axis": 1,
+            },
+            "initial_state_exactly_separated": True,
+            "initial_metrics": {
+                "contact_count": 0,
+                "wall_contact_count": 0,
+                "sum_delta_squared": 0.0,
+                "maximum_penetration": 0.0,
+            },
+        },
         "final_uniform_scale": 0.999,
         "terminal_scale_policy": "prefer_relaxed_0.999",
         "full_scale_solver_attempted": False,
         "full_scale_solver_succeeded": False,
         "sqp_worker_executed": False,
+        "pybullet_worker_executed": False,
+        "pybullet": {
+            "worker_executed": False,
+            "skipped": True,
+            "reason": "skipped_certified_zero_contact_initialization",
+        },
         "contact_count": 0,
         "wall_contact_count": 0,
         "sum_delta_squared": 0.0,
@@ -87,6 +137,8 @@ def _valid_terminal_report() -> dict[str, object]:
             "sqp_worker_python": None,
             "sqp_worker_executable": None,
             "sqp_numpy": None,
+            "pybullet_distribution": None,
+            "pybullet_api_version": None,
         },
     }
     report["sqp_exact"]["uniform_scale_relaxation"] = report[
@@ -265,6 +317,78 @@ def test_production_terminal_report_accepts_only_exact_zero_evidence():
         report[key] = value
         with pytest.raises(ValidationError, match="rechazado antes de exportar"):
             cli_module._validate_pybullet_sqp_exact_report(report)
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "legacy_value"),
+    (
+        ("initialization", "strategy", "oriented_aabb_guillotine"),
+        (
+            "initialization",
+            "strategy",
+            "sat_separated_growth",
+        ),
+        (
+            "pipeline",
+            "initializer",
+            "certified_zero_contact_slots_or_sat_growth",
+        ),
+    ),
+)
+def test_production_terminal_report_rejects_legacy_initializer_contract(
+    section: str,
+    field: str,
+    legacy_value: str,
+) -> None:
+    report = _valid_terminal_report()
+    report[section][field] = legacy_value
+
+    with pytest.raises(ValidationError, match="rechazado antes de exportar"):
+        cli_module._validate_pybullet_sqp_exact_report(report)
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "delete"),
+    (
+        (("initialization", "slot_capacity_gate"), None, True),
+        (
+            ("initialization", "slot_capacity_gate", "aabb_inside_container"),
+            False,
+            False,
+        ),
+        (
+            ("initialization", "slot_capacity_gate", "particle_count"),
+            2,
+            False,
+        ),
+        (
+            (
+                "initialization",
+                "slot_capacity_gate",
+                "certified_wall_clearance",
+            ),
+            0.1,
+            False,
+        ),
+        (("initialization", "sat_separated_growth"), {"success": True}, False),
+    ),
+)
+def test_production_terminal_report_rejects_invalid_slot_certificate(
+    path: tuple[str, ...],
+    value: object,
+    delete: bool,
+) -> None:
+    report = _valid_terminal_report()
+    target = report
+    for name in path[:-1]:
+        target = target[name]
+    if delete:
+        target.pop(path[-1])
+    else:
+        target[path[-1]] = value
+
+    with pytest.raises(ValidationError, match="certificado global de slots"):
+        cli_module._validate_pybullet_sqp_exact_report(report)
 
 
 def test_early_terminal_report_does_not_claim_an_unexecuted_sqp_worker():

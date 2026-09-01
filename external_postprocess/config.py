@@ -463,6 +463,19 @@ class CampaignConfig:
             raise ConfigError(
                 "placement.backend='pybullet_sqp_exact' is supported only for dimension=3"
             )
+        if placement["backend"] == "irregular_slot_2d" and self.dimension != 2:
+            raise ConfigError(
+                "placement.backend='irregular_slot_2d' is supported only for dimension=2"
+            )
+        if (
+            shape_generation.get("polyhedron_strategy")
+            == "compact_chamfered_cube"
+            and self.dimension != 3
+        ):
+            raise ConfigError(
+                "shape_generation.polyhedron_strategy='compact_chamfered_cube' "
+                "is supported only for dimension=3"
+            )
         decisions = _resolved_decisions(self, self.decisions)
 
         object.__setattr__(self, "coarse_aggregate", coarse)
@@ -996,6 +1009,7 @@ def _validated_shape_generation(
         "minimum_parallel_angle_degrees",
         "minimum_radial_separation_ratio",
         "regular_aspect_ratio_range",
+        "polyhedron_strategy",
     }
     _reject_unknown(value, allowed, "shape_generation")
     if not required <= set(value):
@@ -1068,6 +1082,14 @@ def _validated_shape_generation(
         "radial_jitter": radial_jitter,
         "regular_aspect_ratio_range": (aspect_lower, aspect_upper),
     }
+    if "polyhedron_strategy" in value:
+        strategy = value["polyhedron_strategy"]
+        if strategy not in ("random_halfspaces", "compact_chamfered_cube"):
+            raise ConfigError(
+                "shape_generation.polyhedron_strategy must be "
+                "random_halfspaces or compact_chamfered_cube"
+            )
+        result["polyhedron_strategy"] = strategy
     if "minimum_irregularity" in value:
         minimum_irregularity = _finite_float(
             value["minimum_irregularity"],
@@ -1135,10 +1157,15 @@ def _validated_placement(value: Mapping[str, Any]) -> Mapping[str, Any]:
             "clearance, tolerance and relaxation_steps"
         )
     backend = value.get("backend", "legacy_growth")
-    if backend not in ("legacy_growth", "blue_noise_fire", "pybullet_sqp_exact"):
+    if backend not in (
+        "legacy_growth",
+        "irregular_slot_2d",
+        "blue_noise_fire",
+        "pybullet_sqp_exact",
+    ):
         raise ConfigError(
-            "placement.backend must be 'legacy_growth', 'blue_noise_fire' "
-            "or 'pybullet_sqp_exact'"
+            "placement.backend must be 'legacy_growth', 'irregular_slot_2d', "
+            "'blue_noise_fire' or 'pybullet_sqp_exact'"
         )
     if "rotation" in value and "rotations" in value:
         raise ConfigError("placement must define only one of rotation or rotations")
@@ -1176,12 +1203,12 @@ def _validated_placement(value: Mapping[str, Any]) -> Mapping[str, Any]:
     )
     advanced = {key: value[key] for key in advanced_keys if key in value}
     exact_pipeline = value.get("pybullet_sqp_exact")
-    if backend == "legacy_growth" and exact_pipeline is not None:
+    if backend in ("legacy_growth", "irregular_slot_2d") and exact_pipeline is not None:
         raise ConfigError(
             "placement.pybullet_sqp_exact requires "
             "placement.backend='pybullet_sqp_exact'"
         )
-    if backend == "legacy_growth" and advanced:
+    if backend in ("legacy_growth", "irregular_slot_2d") and advanced:
         raise ConfigError(
             "blue-noise/FIRE settings require placement.backend='blue_noise_fire'"
         )

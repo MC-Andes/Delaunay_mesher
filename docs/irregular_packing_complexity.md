@@ -1,0 +1,659 @@
+# Diagnóstico causal del empaquetamiento irregular 3D
+
+## Conclusión ejecutiva
+
+El caso extremo no está fallando porque aún no se haya encontrado una
+combinación adecuada de escalas, pasos o tiempos. La causa dominante confirmada
+es una interacción entre la política del terminador SQP y su modelo rotacional:
+una rotación finita cambia de forma no lineal las caras y aristas de soporte,
+pero el QP solo conoce su linealización en la pose actual. La dirección resultante
+crea cientos de contactos nuevos incluso en la fracción mínima; después, la
+búsqueda lineal vuelve a evaluar toda la geometría y los guards hacen crecer el
+problema sin corregir ese error de soporte.
+
+La irregularidad sí aumenta el trabajo geométrico por pareja y hace más sensible
+la linealización rotacional, pero las mediciones del checkpoint extremo
+demuestran que SAT, la fase amplia y el primer QP no explican ejecuciones de
+horas. En una ejecución de 108,85 s, OSQP consumió solo 12,12 s; los 96,73 s
+restantes fueron trabajo exterior del SQP. La prueba causal decisiva congeló
+únicamente las rotaciones durante la generación de cortes: los contactos nuevos
+bajaron `636 → 387 → 167 → 53 → 18 → 4` y apareció un paso aceptable. Con
+rotaciones activas, el mismo procedimiento quedó fijado en 426 contactos nuevos.
+
+La reducción decisiva aparece un nivel antes del terminador. El backend `/4`
+actual construye una población separada con
+`deterministic_global_layers_maxrect`: intervalos Y disjuntos entre capas y
+rectángulos libres máximos X-Z dentro de cada capa. Exige ya en esa etapa las
+cuatro métricas exactamente nulas. Enviar ese estado a PyBullet no añade
+factibilidad: una dinámica de contacto solo puede conservarlo o degradarlo. Por
+ello la ruta productiva conserva el certificado, omite PyBullet y el worker QP,
+registra `already_separated` y ejecuta de nuevo SAT independiente. El híbrido
+SQP permanece como terminador reutilizable y como evidencia del diagnóstico,
+pero deja de ser costo obligatorio de campaña.
+
+Esa corrección reveló dos problemas del primer inicializador guillotina. Primero,
+puntuaba exhaustivamente seis cortes para cada terna
+partícula–caja libre–orientación; la factorización exacta del score eliminó ese
+costo sin alterar la elección. Segundo, CA4 no falló por falta de volumen sino
+por fragmentación tridimensional: en el grano 936 quedaba 2,3046 veces el
+volumen mínimo todavía solicitado, pero ninguna caja libre reunía a la vez las
+tres longitudes necesarias. La coalescencia exacta de cajas adyacentes produjo
+cero merges. Ese contraejemplo descartó tanto seguir optimizando el selector
+guillotina como recurrir a crecimiento SAT de costo no acotado.
+
+Esta conclusión se obtuvo sobre `CA4_A3_G4_R03`, con 1 678 partículas, sin
+ejecutar PyBullet ni un solver durante el perfil causal. El reporte inmutable se
+conserva en:
+
+```text
+/home/useche/delaunay_scratch/
+  CA4_A3_G4_R03_contact_network_analysis_20260831TCzLCkr/
+  contact_network_report.json
+```
+
+Su fingerprint es
+`086e0608c9f06b717788bb299ab013886445d1d5ba008485a54ae93867e81867`.
+
+Los perfiles QP inmutables complementarios se conservan en:
+
+```text
+/home/useche/delaunay_scratch/
+  CA4_A3_G4_R03_qp_component_benchmark_20260901TUjIVla/
+  CA4_A3_G4_R03_first_fullscale_qp_profile_20260901TIyix00/
+```
+
+Ninguno aplicó el vector QP ni modificó el checkpoint.
+
+## Qué cambió al exigir partículas irregulares
+
+En 3D, SAT necesita normales de caras y productos cruzados entre direcciones de
+aristas. Las formas del caso medido tienen:
+
+- entre 5 y 10 normales de cara, media 6,34;
+- entre 9 y 24 direcciones únicas de arista, media 13,03;
+- por pareja AABB, una mediana de 144 y un percentil 95 de 288 productos
+  arista×arista.
+
+La pérdida de simetrías reduce la cantidad de direcciones paralelas que pueden
+colapsarse. Por eso una pareja irregular cuesta más que una esfera o un prisma
+con muchas aristas paralelas. Esta dificultad geométrica es real, pero no es el
+cuello principal del caso extremo.
+
+## Perfil causal del checkpoint
+
+La población tiene 1 407 003 pares combinatorios. La fase amplia conserva solo
+14 055, el 0,999 %. La evaluación completa de contactos tarda 0,832 s y la fase
+amplia 0,163 s. Por tanto, el sistema ya evita materializar un problema SAT de
+todos contra todos.
+
+| Medida | Base física 0,999 | Proxy 1,002, etapa 1 | Proxy 1,002, etapa 2 |
+|---|---:|---:|---:|
+| Candidatos AABB | 14 055 | 14 064 | 14 056 |
+| Contactos partícula-partícula | 1 421 | 897 | 843 |
+| Contactos con paredes | 427 | 384 | 371 |
+| Tamaño del componente mayor | 1 039 | 547 | 485 |
+| Partículas aisladas del grafo | 586 | 747 | 781 |
+| Penetración máxima | 0,03708 | 1,41668 | 0,38092 |
+| Suma de penetraciones² | 0,009689 | 4,30808 | 1,74607 |
+| Tiempo de evaluación SAT completa | 0,832 s | 0,742 s | 0,666 s |
+
+El proxy 1,002 fragmenta el grafo, pero no reduce los candidatos AABB. Además,
+la primera etapa multiplica la penetración máxima por aproximadamente 38 y la
+energía cuadrática por más de 400. Es una descarga impulsiva que desplaza el
+conflicto hacia otras partículas y paredes, no una ruta limpia hacia la
+factibilidad. Elegir manualmente más escalas de proxy puede encontrar una
+trayectoria particular, pero no reduce la complejidad estructural ni ofrece una
+regla predictiva.
+
+## Causas confirmadas
+
+### 1. El QP representa cuerpos que no participan, pero eso no basta para explicar las horas
+
+En el estado base hay 1 848 restricciones de contacto, pero el QP crea 6 grados
+de libertad y 6 restricciones de región de confianza para cada una de las 1 678
+partículas. El resultado, antes de añadir guards, es:
+
+- 11 916 variables;
+- 13 764 filas;
+- 10 068 grados de libertad rígidos;
+- 10 068 filas de región de confianza;
+- 1 848 filas de contacto y 1 848 de no negatividad de slack.
+
+Los contactos y sus slacks representan solo el 26,85 % de las filas. Los 586
+cuerpos aislados tienen solución rígida cero por construcción, pero siguen
+formando parte de la factorización. Es desperdicio corregible, no evidencia de
+que este QP concreto sea lento: el benchmark posterior resolvió el problema
+global base en 0,137 s.
+
+### 2. El QP es separable por el grafo de contactos
+
+El grafo base tiene 609 componentes si se incluyen los aislados; solo 23 son no
+triviales. Las paredes son restricciones unarias y no deben convertirse en un
+supernodo que fusione componentes independientes.
+
+Al eliminar cuerpos sin restricciones y conservar bloques independientes, el
+estado base pasa de 11 916 variables globales a 9 162 variables activas. El
+bloque mayor tiene 7 874 variables. En la segunda etapa medida, el bloque mayor
+baja a 3 487 variables. Esta descomposición es algebraicamente exacta para el QP
+linealizado: no cambia pesos, tolerancias ni el criterio geométrico posterior.
+
+El benchmark evita una conclusión simplista:
+
+| Estado | Global, setup+solve | Bloques, suma setup+solve | Tiempo total del worker | Resultado |
+|---|---:|---:|---:|---|
+| Base física 0,999 | 0,137 s | 0,144 s | 0,193 s en bloques | No acelera; domina el componente de 1 039 cuerpos |
+| Proxy etapa 2 | 0,117 s | 0,052 s | 0,125 s en bloques frente a 0,131 s global | 2,23× en solver, casi neutro extremo a extremo |
+
+En la base, los vectores global y recompuesto difieren como máximo
+`2,04e-6`, con diferencia relativa de objetivo `3,42e-6`; ambos son factibles
+dentro del margen QP. En la etapa 2 fueron idénticos byte a byte. Por tanto, la
+descomposición es válida, pero debe activarse solo cuando el componente mayor y
+el costo previsto superen el overhead de cientos de setups.
+
+### 3. La búsqueda lineal es el cuello dominante
+
+La traza persistida de 12 iteraciones, iniciada desde el estado físico 0,999,
+duró 108,85 s. La suma de `solve_seconds` fue 12,12 s, el 11,14 %. Los 96,73 s
+restantes corresponden principalmente a reconstruir geometría y evaluar
+contactos completos para cada fracción de retroceso.
+
+| Iteración | Contactos | Fracción aceptada | Guards nuevos | Pool de guards | Iteraciones OSQP | Tiempo OSQP |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 330 | 1 | 1 114 | 1 114 | 1 275 | 0,151 s |
+| 2 | 1 533 | 1 | 1 352 | 2 466 | 425 | 0,049 s |
+| 3 | 2 524 | 1/2 | 691 | 3 157 | 1 750 | 0,295 s |
+| 4 | 2 689 | 1/4 | 526 | 3 683 | 2 675 | 0,637 s |
+| 5 | 2 701 | 1/32 | 260 | 3 943 | 1 700 | 0,582 s |
+| 6 | 2 717 | 1/64 | 111 | 4 054 | 1 275 | 0,498 s |
+| 7 | 2 719 | 1/128 | 53 | 4 107 | 1 250 | 0,495 s |
+| 8 | 2 724 | 1/256 | 32 | 4 139 | 2 600 | 1,036 s |
+| 9 | 2 723 | 1/512 | 13 | 4 152 | 4 125 | 1,724 s |
+| 10 | 2 723 | 1/1024 | 13 | 4 165 | 4 850 | 2,114 s |
+| 11–12 | 2 723 | rechazado | 17 | 4 182 | hasta 6 050 | hasta 2,384 s |
+
+La energía cuadrática sí bajó de `0,009689` a `0,001591`, pero los contactos
+subieron de 1 848 a 2 723. El mérito anterior ponderaba 25 % conteo, 50 %
+energía y 25 % profundidad; por eso consideró progreso convertir pocos
+contactos relativamente profundos en muchos contactos someros. Esa dirección
+es contraria al contrato terminal, que exige cero contactos.
+
+El umbral `trust_shrink_step_fraction=1/64` ya indicaba que una dirección había
+salido de su radio útil, pero el código continuaba evaluando 1/128, 1/256, ...,
+hasta 1/8192. Cada prueba cuesta aproximadamente una evaluación completa de
+contactos. El intento largo de 2 390 s partió también del estado físico 0,999;
+no fue causado por haber usado por accidente el checkpoint fullscale.
+
+### 4. El primer filtro causal reduce costo, pero revela una dirección incompleta
+
+Se comparó sobre el mismo checkpoint una primera corrección que prohibía
+aumentar contactos, detenía el retroceso en 1/64 y no conservaba guards de una
+búsqueda que finalmente aceptara otra fracción. No se cambió ningún parámetro
+físico.
+
+| Medida | Histórico | Primer filtro causal |
+|---|---:|---:|
+| Tiempo `finish_sqp` | 108,85 s | 72,40 s |
+| Tiempo fuera del solver | 96,73 s | 50,68 s |
+| Evaluaciones de búsqueda lineal | 86 derivadas | 57 medidas |
+| Contactos finales | 2 723 | 1 330 |
+| Guards finales | 4 182 | 2 145 |
+| Resultado | presupuesto agotado | estancado en iteración 9 |
+
+La política evita la explosión de contactos y reduce el tiempo 33,5 %, pero no
+resuelve el residual. Después del primer paso, las ocho iteraciones siguientes
+fueron rechazadas y la geometría quedó fija en 1 330 contactos. El solver pasó
+a consumir 21,72 s porque los guards del episodio rechazado crecieron hasta
+2 145; una iteración alcanzó el límite de 50 000 pasos ADMM.
+
+El perfil aislado de la segunda dirección explica por qué. Desde los 1 330
+contactos, el QP que solo conoce los contactos activos produce:
+
+| Fracción | Contactos | Nuevos | Perdidos | Suma de penetraciones² | Máxima penetración |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 1 533 | 1 372 | 1 169 | 0,004874 | 0,015500 |
+| 1/2 | 2 385 | 1 189 | 134 | 0,003002 | 0,012618 |
+| 1/4 | 2 365 | 1 093 | 58 | 0,004570 | 0,018931 |
+| 1/8 | 2 316 | 1 012 | 26 | 0,005980 | 0,022087 |
+| 1/16 | 2 218 | 903 | 15 | 0,006840 | 0,023666 |
+| 1/32 | 2 073 | 751 | 8 | 0,007306 | 0,024455 |
+| 1/64 | 1 900 | 572 | 2 | 0,007548 | 0,024850 |
+
+Las 572 claves nuevas de 1/64 aparecen en todas las fracciones; los conjuntos
+están perfectamente anidados. Por tanto, ni una fracción menor ni un criterio
+de aceptación distinto puede volver útil esa dirección. El defecto restante es
+del modelo convexo: solo linealiza penetraciones actuales y desconoce parejas
+separadas que la propia región de confianza puede alcanzar.
+
+### 5. La rotación finita, no la holgura del guard, causa el punto fijo
+
+Se ensayaron tres correcciones dirigidas sobre exactamente la segunda dirección,
+sin cambiar parámetros físicos:
+
+| Prueba | Tamaño/costo | Contactos nuevos en la fracción 1/64 | Conclusión |
+|---|---:|---:|---|
+| Working set proactivo por alcance rígido | 27 837 pares, 9 172 guards, 20 570 variables, 31 072 filas, 6,66 s de OSQP | 239 | Demasiado grande y todavía incompleto |
+| Los mismos guards con slack exactamente cero | Igual orden | 239 | La holgura no era la causa |
+| Generación iterativa de cortes con rotación | Pool `0 → 572 → 763 → 778 → 780` | se fija en 426 | La relinealización rotacional no converge |
+
+El working set proactivo cubría todas las claves que la dirección original iba
+a crear y sus guards se satisfacían prácticamente con residuo cero. Aun así,
+aparecían 239 contactos nuevos. Esto descarta tanto una selección insuficiente
+de vecinos como una penalización de slack demasiado débil. El eje separador
+linealizado en la pose inicial no certifica la geometría después de una rotación
+finita: cambia el vértice, arista o cara que realiza el soporte.
+
+La prueba de control conservó exactamente las traslaciones y fijó a cero las
+5 034 componentes rotacionales. La generación de cortes entonces sí convergió:
+
+```text
+claves nuevas en el probe 1/64: 636 → 387 → 167 → 53 → 18 → 4
+contactos:                       1 330 → 1 321
+energía:                        0,0038983 → 0,0037530
+penetración máxima:             0,0252441 → 0,0248495
+```
+
+La solución implementada es híbrida. El primer QP de cada episodio puede usar
+rotaciones y conserva la búsqueda descendente, porque el contacto no es monótono
+respecto a una fracción rotacional. Solo si todas sus fracciones se rechazan se
+comprometen los contactos observados en la frontera como planos duros. Las
+relinealizaciones de ese episodio permiten únicamente traslaciones y prueban la
+frontera primero, donde la generación dirigida de cortes resultó convergente.
+Tras aceptar una pose se limpia el pool y la rotación vuelve a estar disponible
+en el siguiente estado. Así se conserva la capacidad de orientar granos sin
+pedirle a una aproximación rotacional finita que actúe como certificado de no
+intersección.
+
+Reportes inmutables de estas pruebas:
+
+```text
+/home/useche/delaunay_scratch/CA4_A3_G4_R03_proximity_working_set_profile_20260901TuxhRJJ/
+/home/useche/delaunay_scratch/CA4_A3_G4_R03_hard_proximity_guards_profile_20260901TIGoRrX/
+/home/useche/delaunay_scratch/CA4_A3_G4_R03_constraint_generation_profile_20260901TqQaMII/
+/home/useche/delaunay_scratch/CA4_A3_G4_R03_translation_only_cg_profile_20260901TFNpX3g/
+```
+
+La integración del controlador híbrido se midió después sobre 12 iteraciones
+completas. Recuperó el primer paso útil `1 848 → 1 330` con fracción 1 y luego
+cerró dos episodios traslacionales, terminando en 1 321 contactos:
+
+| Medida | Histórico | Filtro causal inicial | Híbrido P0 |
+|---|---:|---:|---:|
+| Tiempo de `finish_sqp` | 108,85 s | 72,40 s | 36,60 s |
+| Contactos terminales | 2 723 | 1 330 | 1 321 |
+| Tiempo interno de solver | 12,12 s | 21,72 s | 2,89 s |
+| Evaluaciones SAT de línea | 86 derivadas | 57 | 36 |
+| Resultado exacto | no | no | no |
+
+El híbrido reduce 66,4 % el tiempo del SQP histórico y evita la explosión de
+contactos, pero 12 iteraciones todavía no certifican separación total. Sus dos
+episodios acumularon hasta 1 239 y 1 300 guards antes de aceptar sendos pasos
+`1/64`. Por ello es una corrección de costo y estabilidad, no evidencia de
+Puerta A por sí sola.
+
+Reporte P0:
+
+```text
+/home/useche/delaunay_scratch/
+  CA4_A3_G4_R03_hybrid_controller_ab_sqp12_p0_20260901TUp1vEZ/
+  run/ab_report.json
+SHA-256: 8adcb4cb2887f9f38a89fc22249ea16ec8ee7d799553ea90a805ef870fdd16ba
+```
+
+También se falsificó una actualización agresiva del radio de confianza. Hacer
+que el siguiente `trust_scale` adoptara directamente la fracción aceptada
+`1/64` dejó prácticamente igual el segundo pool de guards (1 243 frente a
+1 300), empeoró OSQP hasta 50 000 iteraciones y elevó el tiempo a 65,06 s. El
+estado terminó con 1 326 contactos. El factor fijo `0,5` medido en P0 se conserva;
+no se añade otra regla escalar.
+
+```text
+/home/useche/delaunay_scratch/
+  CA4_A3_G4_R03_hybrid_trust_certified_ab_sqp12_20260901TMlFzgK/
+  run/ab_report.json
+SHA-256: 71aef14919723d543f15b63e03070cc0ba294983f4ba334c19b8e652f3b9fd53
+```
+
+### El alternador denso SQP/exacto amplifica el residual
+
+La secuencia productiva se reprodujo después sobre el mismo checkpoint, con su
+generador histórico verificado por fingerprint y por el baseline exacto
+`1 848 = 1 421 + 427`. Nueve etapas completas consumieron 368,79 s sin producir
+una pose terminal. Los cinco SQP redujeron parcial o marginalmente el residual,
+pero cada proyección exacta completa volvió a aumentarlo:
+
+| Etapa | Entrada | Salida | Cambio |
+|---|---:|---:|---:|
+| SQP 1 | 1 848 | 1 321 | -527 |
+| Exacta 1 | 1 398 | 2 187 | +789 |
+| SQP 2 | 2 187 | 1 525 | -662 |
+| Exacta 2 | 1 710 | 2 305 | +595 |
+| SQP 3 | 2 305 | 2 266 | -39 |
+| Exacta 3 | 2 258 | 2 290 | +32 |
+| SQP 4 | 2 290 | 2 266 | -24 |
+| Exacta 4 | 2 256 | 2 306 | +50 |
+| SQP 5 | 2 306 | 2 288 | -18 |
+
+La entrada propia de algunas etapas exactas difiere de la salida SQP porque
+`finish_exact` mueve primero cada cuerpo hacia la caja antes de volver a medir.
+Después aplica separaciones por parejas secuenciales sobre una red densa: al
+resolver una penetración crea otras que ese barrido todavía no controla. Este
+proyector fue diseñado para un residual local de hasta 16 contactos; entregarle
+miles de contactos no reduce complejidad, sino que reinicia repetidamente una
+cascada de contactos.
+
+El tiempo acumulado confirma el mismo patrón: 221,81 s en SQP y 146,98 s en las
+etapas exactas. Dentro de SQP, 176,80 s fueron 192 evaluaciones de búsqueda
+lineal, frente a 36,82 s de solver y 3,90 s de ensamblaje. Por tanto, alternar
+más veces no constituye una estrategia de convergencia.
+
+Reporte inmutable:
+
+```text
+/home/useche/delaunay_scratch/
+  CA4_A3_G4_R03_current_sequence_legacy_shapes_20260901T0sBbTwZt/
+  run/sequence_report.json
+SHA-256: ddbeef4a678561ef5617e9fe0f27e07b484b5ea637c4e905821109dc0598a9c4
+```
+
+La corrección estructural es reservar `finish_exact` para el umbral local que
+puede manejar y mantener la resolución global en un método con restricciones
+simultáneas. La detección de meseta exacta también considera ahora, además del
+conteo, la energía y la penetración máxima; una reducción continua de esas
+métricas no se declara falsamente estancada.
+
+Tampoco basta con reiniciar indefinidamente el SQP. Un control sin ninguna etapa
+exacta ejecutó cuatro llamadas frescas de 12 iteraciones:
+
+```text
+contactos: 1 848 → 1 321 → 1 309 → 1 306 → 1 305
+ganancia:            527      12        3        1
+```
+
+En 140,57 s, la energía bajó de `0,0048446` a `0,0032186` y la penetración
+máxima de `0,0370809` a `0,0233319`, pero la topología del residual apenas
+cambió después del primer ciclo. Cada reinicio volvió a reconstruir pools de
+1 460–1 589 guards y consumió otras 30 evaluaciones SAT. Por tanto, repetir
+SQP reduce profundidad sin abrir el atasco global y no es una ruta terminal.
+
+```text
+/home/useche/delaunay_scratch/
+  CA4_A3_G4_R03_sqp_only_cycles_validated_20260901TEpu9qO5D/
+  run/sqp_only_cycles_report.json
+SHA-256: 170a45dd206704b1ceeb46ce4dad1ad4e00dec4d360213efbe1e0dad0db0fe0b
+```
+
+Una continuación PyBullet, aplicada sin overrides al checkpoint físico 0,999,
+tampoco cerró el caso. La escala uniforme previa había reducido la salida
+fullscale de `4 041 → 1 644` contactos; fue la primera dinámica a 0,999 la que
+redistribuyó esas penetraciones hasta `1 848`, no el escalado. Ese checkpoint ya
+tenía 399 partículas fuera según la validación SAT independiente. La nueva
+continuación agotó 540 s y 6 918 pasos: redujo `1 848 → 1 488` contactos, la suma
+de penetraciones² en 58,5 % y la penetración máxima en 40,6 %, pero todavía dejó
+1 101 solapes y 366 partículas fuera. PyBullet corrigió parcialmente un estado
+ya inválido; no expulsó una población antes contenida. La dinámica es un
+precondicionador lento, no un terminador exacto, y repetirla sería otra forma de
+tanteo.
+
+```text
+/home/useche/delaunay_scratch/
+  CA4_A3_G4_R03_pybullet_physical0999_causal_hAHlDzaC/
+  causal_report.json
+SHA-256: 4973b20f27e294a1d6fb7a5e461be4f935d1a5bc2bf8d1c1da202d83550dfa6d
+```
+
+### El primer inicializador certificado tenía una búsqueda exhaustiva evitable
+
+La ruta de slots es geométricamente simple: encierra cada poliedro en una AABB
+orientada, asigna esa caja a una celda guillotina y obtiene separación por
+construcción. Su primera implementación, sin embargo, examinaba para cada grano
+todas las cajas libres, 24 orientaciones y los seis órdenes de corte. En CA4,
+con 1 678 partículas y hasta 3 355 cajas, la cota era 405 458 496 llamadas a
+`_candidate_score`. Cada llamada construía hasta tres cajas y varios arrays.
+
+El canario diagnóstico se detuvo de forma limpia después de 781 s a 100 % de un
+núcleo, sin hijos PyBullet/SQP y sin escribir poses ni salidas. El costo medido de
+`_candidate_score` era 13,47 µs; continuar podía consumir decenas de minutos sin
+aportar información causal nueva.
+
+El score ya era lexicográfico:
+
+```text
+(volumen de caja, volumen de slot, sliver, prioridad, índice, orden)
+```
+
+Ningún `sliver` puede compensar un volumen de caja o de slot mayor. El selector
+optimizado agrupa cajas por el primer volumen factible, conserva solo las
+orientaciones con el volumen de slot mínimo y ejecuta el score original para
+esos finalistas. Por ello la elección y la pose son idénticas por construcción.
+Un oráculo del algoritmo exhaustivo verifica 80 estados aleatorios, empates de
+volumen, tolerancias frontera y casos sin solución. En un microbenchmark de 100
+cajas y 24 orientaciones la selección pasó de 0,35338 s a 0,000535 s, unas 660
+veces más rápida, con resultado bit a bit igual. Esta es una reducción de
+complejidad del algoritmo, no un ajuste de parámetros.
+
+### La guillotina falla por fragmentación, no por capacidad
+
+La optimización anterior permitió observar el punto de fallo real de CA4. La
+guillotina colocó 935 de las 1 678 partículas y rechazó la de rango 936. En ese
+momento quedaban 1 871 cajas libres. Su volumen total era 2,3046 veces el
+volumen de la menor AABB que aún debía colocarse y, consideradas por separado,
+las longitudes libres de cada eje admitían más de mil cajas. El fallo consistía
+en que ninguna caja reunía simultáneamente las tres longitudes: los cortes
+locales habían fragmentado el dominio en espacios incompatibles.
+
+Fusionar de forma exacta cajas libres adyacentes no cambió el estado: produjo
+cero merges y el fallo permaneció en el mismo rango. Por tanto, no era correcto
+aumentar intentos, cambiar tolerancias o dejar que un fallback SAT resolviera
+una fragmentación creada por el propio particionador. La reducción estructural
+consiste en bajar la decisión global a una dimensión: capas disjuntas en Y. El
+problema restante dentro de cada capa es bidimensional y se mantiene mediante
+rectángulos libres máximos X-Z, subdivididos contra todas las colocaciones
+previas de esa capa.
+
+El prototipo determinista se ejecutó dos veces y produjo poses bit a bit iguales.
+CA2 colocó 480 de 480 partículas en ocho capas. CA4 colocó 1 678 de 1 678 en 18
+capas, utilizó 197,602 de los 200 mm disponibles en Y y tardó 3,206 s en la fase
+de empaquetamiento. La comprobación exhaustiva de sus 1 407 003 pares encontró
+cero solapes y la contención encontró cero partículas fuera. El reporte
+inmutable es:
+
+```text
+/home/useche/delaunay_scratch/balanced_partition_prototype/
+  balanced_partition_prototype_report.json
+SHA-256: 6eed168265847df74c96ff873c5c2061498e136a90235f9b264e4087680fbd18
+```
+
+Este resultado no relaja la geometría ni la fracción objetivo. Cambia la
+representación del espacio libre para evitar que decisiones guillotina 3D
+destruyan combinaciones de longitudes que siguen siendo factibles globalmente.
+
+### 6. Los guards de candidatos no aplicados globalizan el problema
+
+La búsqueda lineal registra todo contacto nuevo observado en intentos
+antes de saber si finalmente aceptará otra fracción y conserva esos planos de
+corte en las iteraciones siguientes. Así, incluso las dos primeras poses
+aceptadas añadieron 1 114 y 1 352 guards de otras configuraciones. El pool llegó
+a 4 182; 1 579 seguían como filas no activas en el QP final. Cada guard añade
+una fila y un slack, y un contacto transitorio puede mantener conectados bloques
+que ya no interactúan.
+
+Además, el límite de estancamiento no distinguía un working set inmóvil de uno
+que todavía estaba descubriendo restricciones. La corrección mantiene guards
+solo durante un episodio rechazado, confirma cada candidato mediante SAT y
+limpia el pool después de un paso aceptado. La aceptación exacta posterior sigue
+siendo la autoridad geométrica.
+
+La comprobación no lineal rechaza además cualquier candidato que vuelva a
+colisionar con una pareja protegida por el episodio. Esto hace que el residuo
+numérico permitido por OSQP no pueda convertir una guarda lineal casi satisfecha
+en un contacto geométrico aceptado. Solo las rondas sin guards nuevos consumen
+el presupuesto de estancamiento; las rondas con un working set creciente siguen
+acotadas por el presupuesto exterior de iteraciones.
+
+Durante esta revisión también se corrigió una colisión de identidad: dos paredes
+inferiores distintas del mismo cuerpo compartían la clave
+`(cuerpo, None, wall_lower)`. La clave incluye ahora el eje de la pared.
+
+### 7. El primer QP fullscale tampoco explica las horas
+
+El primer QP del checkpoint fullscale tenía 4 041 contactos, un componente de
+1 410 cuerpos, 14 109 variables, 18 150 filas y 61 134 coeficientes no nulos.
+OSQP lo resolvió en 0,472 s y 1 475 iteraciones, con violación primal
+`5,2e-17`. Frente al estado físico 0,999 tenía 2,187 veces más contactos y
+1,905 veces más coeficientes, pero tardó solo 3,447 veces más. El estado de
+entrada importa, pero no produce por sí solo una ejecución de horas.
+
+### 8. Se pierde la coherencia temporal de OSQP, una optimización secundaria
+
+Cada iteración externa escribe un QP, crea un proceso aislado, construye una
+instancia nueva de OSQP y la destruye al terminar. El flag de warm start solo
+actúa dentro de esa instancia; no reutiliza la solución primal/dual de la
+iteración anterior. Tampoco se conserva la factorización cuando la estructura
+permanece estable.
+
+La documentación oficial de OSQP indica que su ventaja para problemas
+paramétricos proviene precisamente del warm start y del cache de la
+factorización. La interfaz Python permite actualizar valores de `P`, `A`, `q`,
+`l` y `u`, además de proporcionar `x` e `y` iniciales. Sin embargo, el QP base
+acondicionado tardó solo 0,137 s; la persistencia del worker no es la primera
+palanca. Debe implementarse después de controlar guards y relinealizaciones, y
+solo reutilizar factorización cuando el patrón disperso permanezca estable.
+
+### 9. Las paredes son parte central del residual
+
+Los 427 contactos de pared son el 23,1 % del total, pero aportan el 51,5 % de la
+suma de penetraciones². Las paredes en los ejes cortos `x` y `z` dominan. Un
+método que solo proyecte contactos entre partículas no resolverá el problema;
+las restricciones de pared deben permanecer en el mismo bloque local que cada
+cuerpo afectado.
+
+### 10. Los granos grandes forman la columna vertebral del atasco
+
+Las 320 partículas de diámetro mayor o igual que 12,5 representan el 19,1 % de
+la población, pero concentran el 49,8 % de las incidencias del grafo. Inflar
+uniformemente todas las colisiones transmite tensión a través de esta red y
+explica la expulsión hacia las paredes. Una continuación futura debe basarse en
+el residual del grafo y no en una lista fija de escalas.
+
+## Hipótesis descartadas como causa dominante
+
+- **Todos contra todos en el terminador:** falso. La fase amplia reduce
+  1 407 003 pares a 14 055 y AABB no crea filas del QP.
+- **SAT explica las horas:** falso para este caso. La evaluación completa está
+  por debajo de un segundo.
+- **Todo QP global es intrínsecamente lento:** falso. Dos estados acondicionados
+  resolvieron globalmente en 0,117–0,137 s y el primer QP fullscale en 0,472 s.
+- **El timeout se consume dentro de OSQP:** falso. En la traza medida, el solver
+  fue solo el 11,14 % del tiempo total.
+- **Solo faltan más pasos de PyBullet:** falso como estrategia general. Después
+  de la caída inicial, el residual entra en una meseta lenta y conserva miles de
+  contactos.
+- **El proxy fijo reduce limpiamente la dificultad:** falso. Fragmenta el grafo
+  pero aumenta severamente la penetración y la energía.
+- **Basta con añadir todas las parejas alcanzables al QP:** falso. El ensayo
+  añadió 9 172 guards y triplicó el tiempo del solver, pero una rotación finita
+  todavía creó 239 contactos nuevos.
+- **Los guards fallan porque su slack es barato:** falso. Fijar el slack a cero
+  no cambió los 239 contactos nuevos.
+- **La generación de cortes converge manteniendo rotaciones:** falso en el
+  checkpoint medido. Se estabilizó en 426 claves nuevas; al congelar solo las
+  rotaciones convergió hasta cuatro.
+- **Basta con ignorar contactos pequeños:** incompatible con el contrato. La
+  aceptación exige cuatro ceros exactos, SAT independiente y preservación
+  geométrica.
+
+## Correcciones implementadas
+
+La ruta productiva resultante conserva el generador y endurece el certificado:
+
+1. Construye una población separada mediante capas Y disjuntas y rectángulos
+   libres máximos X-Z; elimina el fallback `sat_separated_growth`.
+2. Ordena partículas y orientaciones con claves deterministas y conserva una
+   prueba geométrica simple: separación en Y entre capas y AABB disjuntas dentro
+   de cada capa.
+3. Recalcula las cuatro métricas tras inicializar y no ejecuta PyBullet ni SQP si
+   ya son cero. Los informes registran explícitamente ambos workers como no
+   ejecutados y no inventan versiones de procesos que no corrieron.
+4. Conserva escala física 1,0 cuando el estado inicial ya es válido; 0,999 queda
+   aprobado solo como relajación real y auditada, no como intento automático.
+5. Reserva el acabado exacto para residuos locales de hasta 16 contactos. Un
+   residual denso no vuelve a entrar en el alternador que las pruebas causales
+   falsificaron.
+6. Mantiene en el SQP reutilizable la aceptación monótona, los guards no lineales,
+   el límite 1/64 y los episodios traslacionales, con pruebas negativas de
+   regresión.
+7. Exige al final SAT independiente de todos los pares, containment, identidad,
+   facetas, semejanza uniforme y las cuatro métricas exactamente nulas.
+
+GJK con warm start, CCD o un worker OSQP persistente quedan como investigación
+futura, no como requisitos de la campaña: las mediciones demostraron que no son
+la primera palanca.
+
+## Evidencia productiva `/4` cerrada antes de reabrir Puerta A
+
+El snapshot aislado final
+`/home/useche/delaunay_scratch/certified_initializer_layers_v4_pqHwB658`
+repitió CA2 y CA4 después del último cambio de código. No escribió en las rutas
+oficiales ni ejecutó workers PyBullet/SQP:
+
+| Canario | Partículas | Capas | Altura Y usada | Inicialización | Backend total | Resultado |
+|---|---:|---:|---:|---:|---:|---|
+| `CA2_A2_G1_R01_run03` | 480 | 8 | 164,105780 | 6,409 s | 7,831 s | escala 1,0; cuatro ceros |
+| `CA4_A3_G4_R03_run03` | 1 678 | 18 | 198,500049 | 31,533 s | 42,006 s | escala 1,0; cuatro ceros |
+
+Ambos aprobaron SAT independiente, containment, identidad y preservación; los
+dos flags de worker son `false`. CA4 tardó 69,071 s de extremo a extremo,
+incluidos generación, exportación y auditorías. Tres repeticiones produjeron
+los mismos SHA-256 para nodos, aristas, caras y elementos. La configuración
+exacta tiene SHA-256
+`1d9f7da634aab56f5aad0cb83e54b76be43b2fb702705181b6adefd5688c0a33`.
+
+Los fingerprints finales son:
+
+- CA2: `placement_report.json`
+  `b086fe864fe973857c0f21985d23d6a36e38aac3fbfc0aa4e5cd469ee5396dbe`;
+  `completion_record.json`
+  `6cd0116457e9beba90edc61ead2b95dc9e1681d660f52ff126e031c08c0d5fb0`.
+- CA4: `placement_report.json`
+  `10cbc2f8601af353d7bac09ef635449f4002279e95a5b1cfa78ac6e6fee99bbf`;
+  `completion_record.json`
+  `2cf538319f0eb0c26e8df273b37a677158dd5d831a7abf55e658936c8f1b5b9a`.
+
+La suite final pasó con `810 passed, 18 skipped`, cobertura `79,73 %`, Ruff y
+documentación estricta en verde. Aún corresponde:
+
+- ejecutar las seis puertas progresivas de cada dimensión y ligar cada
+  autorización al mismo bundle/configuración;
+- rechazar manifiestos, canarios, workers, métricas o raíces que cambien después
+  de autorizar;
+- abrir las campañas completas solo cuando las dos autorizaciones sigan siendo
+  válidas en lectura.
+
+## Evidencia externa
+
+- [OSQP: documentación oficial](https://osqp.org/docs/) y
+  [actualización/warm start en Python](https://osqp.org/docs/interfaces/python.html):
+  factorización en setup, cache y warm start para QP paramétricos.
+- [Cohen et al., I-COLLIDE (1995)](https://www.cs.princeton.edu/courses/archive/spr01/cs598b/papers/cohen95.pdf):
+  fase amplia conservadora y detección exacta solo para pares seleccionados.
+- [Torquato y Jiao (2009)](https://harvest.aps.org/v2/journals/articles/10.1103/PhysRevE.80.041104/fulltext):
+  SAT, listas de vecinos y dificultad de optimización de empaquetamientos
+  poliédricos.
+- [Liu y Andrews (2022)](https://profs.etsmtl.ca/sandrews/pdf/EG22_graph_partitioning.pdf):
+  partición del grafo cuerpo-restricción para resolver subsistemas rígidos.
+- [Shojaaee et al. (2012)](https://arxiv.org/abs/1104.3516):
+  descomposición de dominio en dinámica de contactos granulares.
+- [Gilbert, Johnson y Keerthi (1988)](https://graphics.stanford.edu/courses/cs164-09-spring/Handouts/paper_GJKoriginal.pdf):
+  distancia entre convexos mediante mapas de soporte.
+- [Ferguson et al., Rigid-IPC (2021)](https://ipc-sim.github.io/rigid-ipc/assets/rigid_ipc_paper.pdf):
+  barrera, broad phase y CCD para trayectorias rígidas sin intersección.
+
+## Alcance y cautelas
+
+El conteo de ejes arista×arista es una cota de trabajo: los filtros por esfera y
+normales de cara pueden terminar antes. La conectividad del grafo tampoco mide
+por sí sola rango ni rigidez; para eso se necesitan las normales, brazos de
+palanca y profundidades del Jacobiano. Las estimaciones por tamaño de bloque no
+sustituyen el benchmark del solver. Por esa razón, la implementación debe
+avanzar solo después de comprobar la equivalencia y el tiempo del QP global
+frente a sus bloques sobre el mismo checkpoint.

@@ -25,7 +25,10 @@ from external_postprocess.gate_e_authorization import (
     validate_gate_e_authorization,
     verify_authorized_historical_inventory,
 )
-from external_postprocess.irregular_campaign import CANARY_ROOT_RELATIVE
+from external_postprocess.irregular_campaign import (
+    CANARY_ROOT_RELATIVE,
+    OFFICIAL_CAMPAIGN_RELATIVE,
+)
 from external_postprocess.packing.gate_d_summary import (
     CANONICAL_CONFIG_SHA256,
     GATE_D_CASES,
@@ -232,7 +235,7 @@ def test_issues_atomic_separate_authorization_and_validates_read_only(
     assert authorization["protected_case_ids"] == list(PROTECTED_CASE_IDS)
     assert (
         authorization["gate_e_dependency_binding"]["backend_algorithm_version"]
-        == "pybullet_sqp_exact/2"
+        == "pybullet_sqp_exact/4"
     )
     assert authorization["evidence"]["gate_e_canaries"]["path"].endswith(
         "gate_e_summary.json"
@@ -747,7 +750,7 @@ def test_irregular_exact_backend_allows_final_gate_a_canary_and_rejects_invalid_
             "--config",
             str(config),
             "--outdir",
-            str(ROOT / "output/external_campaign_irregular_3d_w100"),
+            str(ROOT.joinpath(*OFFICIAL_CAMPAIGN_RELATIVE.parts)),
             "--resume",
             "--authorization",
             str(ROOT / "not-issued.json"),

@@ -73,13 +73,15 @@ def independent_validate_exact(
         ):
             non_finite.append(index)
         if particle.dimension == 3:
-            if orientation.shape != (3, 3) or not np.allclose(
-                orientation.T @ orientation,
-                np.eye(3),
-                rtol=1.0e-10,
-                atol=1.0e-10,
-            ) or not np.isclose(
-                np.linalg.det(orientation), 1.0, rtol=1.0e-10, atol=1.0e-10
+            if (
+                orientation.shape != (3, 3)
+                or not np.allclose(
+                    orientation.T @ orientation,
+                    np.eye(3),
+                    rtol=1.0e-10,
+                    atol=1.0e-10,
+                )
+                or not np.isclose(np.linalg.det(orientation), 1.0, rtol=1.0e-10, atol=1.0e-10)
             ):
                 invalid_orientation.append(index)
         elif orientation.shape != ():
@@ -110,12 +112,8 @@ def independent_validate_exact(
         ):
             outside.append(index)
 
-    minimums = np.asarray(
-        [np.min(particle.vertices, axis=0) for particle in particles]
-    )
-    maximums = np.asarray(
-        [np.max(particle.vertices, axis=0) for particle in particles]
-    )
+    minimums = np.asarray([np.min(particle.vertices, axis=0) for particle in particles])
+    maximums = np.asarray([np.max(particle.vertices, axis=0) for particle in particles])
     # Se reconstruye una sola vez una caché SAT exclusiva para validación a
     # partir de vértices y caras. Es independiente de las cachés transformadas
     # por el solucionador y evita reconstruir los mismos datos por cada par.
@@ -148,13 +146,9 @@ def independent_validate_exact(
     for first, second in combinations(range(len(particles)), 2):
         if first in invalid or second in invalid:
             continue
-        if np.any(
-            maximums[first] + clearance + tolerance < minimums[second]
-        ):
+        if np.any(maximums[first] + clearance + tolerance < minimums[second]):
             continue
-        if np.any(
-            maximums[second] + clearance + tolerance < minimums[first]
-        ):
+        if np.any(maximums[second] + clearance + tolerance < minimums[first]):
             continue
         if sat_overlap(
             rebuilt[first],
@@ -207,13 +201,7 @@ def validation_from_known_contacts(
         )
     )
     outside = tuple(
-        sorted(
-            {
-                contact.first
-                for contact in evaluation.contacts
-                if contact.second is None
-            }
-        )
+        sorted({contact.first for contact in evaluation.contacts if contact.second is None})
     )
     report = {
         "valid": False,
@@ -281,7 +269,10 @@ def _local_reinsert(
         radius = settings.reinsertion_radius_diameters * float(current.diameter)
         for candidate_number in range(1, settings.reinsertion_candidates + 1):
             attempts += 1
-            unit = halton_point(sweep * max(1, settings.reinsertion_candidates) + candidate_number, current.dimension)
+            unit = halton_point(
+                sweep * max(1, settings.reinsertion_candidates) + candidate_number,
+                current.dimension,
+            )
             offset = (2.0 * unit - 1.0) * radius
             proposed_center = np.minimum(
                 np.maximum(current.center + offset, feasible_lower), feasible_upper
@@ -353,7 +344,8 @@ def finish_exact(
             )
         ]
     )
-    contact_history = [evaluation.contact_count]
+    best_plateau_evaluation = evaluation
+    last_progress_sweep = 0
     reinsertion_reports: list[dict[str, Any]] = []
     sweeps_used = 0
     reason = "already_separated" if evaluation.contact_count == 0 else "sweep_budget_exhausted"
@@ -390,12 +382,41 @@ def finish_exact(
             tolerance=tolerance,
             clearance=clearance,
         )
-        contact_history.append(evaluation.contact_count)
-        plateau = (
-            len(contact_history) >= options.plateau_window
-            and min(contact_history[-options.plateau_window :])
-            >= contact_history[-options.plateau_window]
+        energy_tolerance = max(
+            tolerance**2,
+            128.0
+            * np.finfo(float).eps
+            * max(1.0, abs(best_plateau_evaluation.energy), abs(evaluation.energy)),
         )
+        penetration_tolerance = max(
+            tolerance,
+            128.0
+            * np.finfo(float).eps
+            * max(
+                1.0,
+                abs(best_plateau_evaluation.maximum_penetration),
+                abs(evaluation.maximum_penetration),
+            ),
+        )
+        count_improved = evaluation.contact_count < best_plateau_evaluation.contact_count
+        count_preserved = evaluation.contact_count == best_plateau_evaluation.contact_count
+        energy_improved = evaluation.energy < (
+            best_plateau_evaluation.energy - energy_tolerance
+        )
+        energy_not_worse = evaluation.energy <= (
+            best_plateau_evaluation.energy + energy_tolerance
+        )
+        penetration_improved = evaluation.maximum_penetration < (
+            best_plateau_evaluation.maximum_penetration - penetration_tolerance
+        )
+        if count_improved or (
+            count_preserved
+            and (energy_improved or (energy_not_worse and penetration_improved))
+        ):
+            best_plateau_evaluation = evaluation
+            last_progress_sweep = sweep
+        plateau = sweep - last_progress_sweep >= options.plateau_window
+        plateau_stalled = False
         if plateau and len(evaluation.particle_contacts) <= options.max_local_contacts:
             population, reinsertion = _local_reinsert(
                 population,
@@ -415,11 +436,21 @@ def finish_exact(
                     tolerance=tolerance,
                     clearance=clearance,
                 )
-                contact_history = [evaluation.contact_count]
+                best_plateau_evaluation = evaluation
+                last_progress_sweep = sweep
+            else:
+                plateau_stalled = True
+        elif plateau:
+            # Con demasiados contactos no se intenta reinserción local. Seguir
+            # hasta max_sweeps repetía exactamente el mismo proyector aunque la
+            # ventana ya demostraba que no había reducido el residual. Se cede
+            # el control al siguiente SQP del alternador sin aceptar la pose.
+            plateau_stalled = True
         if (
             sweep % options.trace_interval == 0
             or evaluation.contact_count == 0
             or sweep == options.max_sweeps
+            or plateau_stalled
         ):
             trace.append(
                 StepMetrics(
@@ -435,6 +466,9 @@ def finish_exact(
             )
         if evaluation.contact_count == 0:
             reason = "resolved"
+            break
+        if plateau_stalled:
+            reason = "contact_plateau"
             break
 
     validation = (
@@ -459,18 +493,14 @@ def finish_exact(
         "final_contacts": evaluation.contact_count,
         "final_energy": evaluation.energy,
         "sum_delta": float(sum(contact.depth for contact in evaluation.contacts)),
-        "sum_delta_squared": float(
-            sum(contact.depth**2 for contact in evaluation.contacts)
-        ),
+        "sum_delta_squared": float(sum(contact.depth**2 for contact in evaluation.contacts)),
         "maximum_penetration": evaluation.maximum_penetration,
         "wall_violations": evaluation.wall_contact_count,
         "reinsertions": reinsertion_reports,
         "validation": validation.report,
         "trace": trace.as_list(),
     }
-    return ExactFinishResult(
-        tuple(population), success, sweeps_used, validation, trace, report
-    )
+    return ExactFinishResult(tuple(population), success, sweeps_used, validation, trace, report)
 
 
 __all__ = [

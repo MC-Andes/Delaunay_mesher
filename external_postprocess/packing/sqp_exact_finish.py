@@ -27,6 +27,7 @@ from .scale_relaxation import RELAXED_UNIFORM_SCALE, relax_uniform_scale
 
 MAX_ALTERNATING_CYCLES = 10
 RESIDUAL_ROTATION_CONTACT_LIMIT = 16
+EXACT_HANDOFF_CONTACT_LIMIT = 16
 FULL_SCALE_FIRST = "full_scale_first"
 PREFER_RELAXED_0999 = "prefer_relaxed_0.999"
 TERMINAL_SCALE_POLICIES = frozenset((FULL_SCALE_FIRST, PREFER_RELAXED_0999))
@@ -164,7 +165,15 @@ def relaxation_attempt_history_valid(report: Any) -> bool:
     elif not attempted:
         expected_orders = [BEFORE_FULL_SCALE_SQP]
     elif scale == 1.0:
-        expected_orders = [BEFORE_FULL_SCALE_SQP]
+        initial_metrics = report.get("initial_metrics_recomputed")
+        initially_separated = bool(
+            isinstance(initial_metrics, Mapping)
+            and initial_metrics.get("contact_count") == 0
+            and initial_metrics.get("wall_contact_count") == 0
+            and initial_metrics.get("sum_delta_squared") == 0.0
+            and initial_metrics.get("maximum_penetration") == 0.0
+        )
+        expected_orders = [] if initially_separated else [BEFORE_FULL_SCALE_SQP]
     else:
         expected_orders = [
             BEFORE_FULL_SCALE_SQP,
@@ -407,7 +416,10 @@ def finish_sqp_exact(
     )
     relaxation_attempts: list[dict[str, Any]] = []
     relaxation_traces: list[dict[str, Any]] = []
-    if terminal_scale_policy == PREFER_RELAXED_0999:
+    if (
+        terminal_scale_policy == PREFER_RELAXED_0999
+        and initial_evaluation.contact_count > 0
+    ):
         early_relaxation = relax_uniform_scale(
             population,
             lower_bound,
@@ -446,6 +458,8 @@ def finish_sqp_exact(
                 "terminal_scale_policy": terminal_scale_policy,
                 "settings": asdict(options),
                 "maximum_alternating_cycles": MAX_ALTERNATING_CYCLES,
+                "exact_handoff_contact_limit": EXACT_HANDOFF_CONTACT_LIMIT,
+                "dense_exact_handoff_skipped": False,
             }
             return SqpExactFinishResult(
                 particles=tuple(early_relaxation.particles),
@@ -472,9 +486,23 @@ def finish_sqp_exact(
     uniform_scale_relaxation = None
     continuation_results: list[tuple[int, str, Any]] = []
 
-    if not result.success:
-    # El QP global y el proyector por pares eliminan partes complementarias de
-    # una red densa de contactos, por lo que se alternan bajo un límite determinista.
+    sqp_final_metrics = result.report.get("final_metrics")
+    sqp_residual_contacts = (
+        int(sqp_final_metrics["contact_count"])
+        if isinstance(sqp_final_metrics, Mapping)
+        and isinstance(sqp_final_metrics.get("contact_count"), int)
+        and not isinstance(sqp_final_metrics.get("contact_count"), bool)
+        else None
+    )
+    if (
+        not result.success
+        and sqp_residual_contacts is not None
+        and sqp_residual_contacts <= EXACT_HANDOFF_CONTACT_LIMIT
+    ):
+        # El proyector por parejas es un terminador local. En una red densa una
+        # separación secuencial crea otros contactos antes de que el barrido
+        # pueda controlarlos; el checkpoint extremo demostró aumentos repetidos
+        # de cientos de contactos. Solo se alterna dentro de su dominio local.
         exact_result = finish_exact(
             final_particles,
             lower_bound,
@@ -670,6 +698,12 @@ def finish_sqp_exact(
         "terminal_scale_policy": terminal_scale_policy,
         "settings": asdict(options),
         "maximum_alternating_cycles": MAX_ALTERNATING_CYCLES,
+        "exact_handoff_contact_limit": EXACT_HANDOFF_CONTACT_LIMIT,
+        "dense_exact_handoff_skipped": bool(
+            not result.success
+            and sqp_residual_contacts is not None
+            and sqp_residual_contacts > EXACT_HANDOFF_CONTACT_LIMIT
+        ),
     }
 
     trace: list[Mapping[str, Any]] = []
@@ -704,6 +738,7 @@ def finish_sqp_exact(
 __all__ = [
     "AFTER_FULL_SCALE_EXHAUSTION",
     "BEFORE_FULL_SCALE_SQP",
+    "EXACT_HANDOFF_CONTACT_LIMIT",
     "FULL_SCALE_FIRST",
     "MAX_ALTERNATING_CYCLES",
     "PREFER_RELAXED_0999",

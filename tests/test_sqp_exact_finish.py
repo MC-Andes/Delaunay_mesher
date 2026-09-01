@@ -130,7 +130,9 @@ def test_reusable_finish_preserves_sqp_then_exact_evidence(monkeypatch) -> None:
     monkeypatch.setattr(
         sqp_exact_finish,
         "finish_sqp",
-        lambda *args, **kwargs: _stage("sqp", polished, False),
+        lambda *args, **kwargs: _stage(
+            "sqp", polished, False, final_metrics={"contact_count": 2}
+        ),
     )
     monkeypatch.setattr(
         sqp_exact_finish,
@@ -155,6 +157,57 @@ def test_reusable_finish_preserves_sqp_then_exact_evidence(monkeypatch) -> None:
     assert [row["phase"] for row in result.trace] == ["sqp", "exact"]
 
 
+def test_reusable_finish_does_not_hand_a_dense_residual_to_exact(monkeypatch) -> None:
+    initial = (object(),)
+    polished = (object(),)
+    scaled = (object(),)
+    monkeypatch.setattr(
+        sqp_exact_finish,
+        "evaluate_contacts",
+        lambda *args, **kwargs: _evaluation(100),
+    )
+    monkeypatch.setattr(
+        sqp_exact_finish,
+        "finish_sqp",
+        lambda *args, **kwargs: _stage(
+            "sqp", polished, False, final_metrics={"contact_count": 100}
+        ),
+    )
+    monkeypatch.setattr(
+        sqp_exact_finish,
+        "finish_exact",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("dense residual must not enter the local exact projector")
+        ),
+    )
+    monkeypatch.setattr(
+        sqp_exact_finish,
+        "relax_uniform_scale",
+        lambda population, *args, **kwargs: _relaxation(scaled, success=True),
+    )
+
+    result = finish_sqp_exact(
+        initial,
+        np.zeros(3),
+        np.ones(3),
+        tolerance=1.0e-9,
+        clearance=0.0,
+        worker_python="python",
+    )
+
+    assert result.success
+    assert result.particles == scaled
+    assert result.report["exact_handoff"] is None
+    assert result.report["post_exact_sqp"] is None
+    assert result.report["exact_handoff_contact_limit"] == 16
+    assert result.report["dense_exact_handoff_skipped"] is True
+    assert result.report["full_scale_solver_succeeded"] is False
+    assert [row["phase"] for row in result.trace] == [
+        "sqp",
+        "uniform_scale_relaxation",
+    ]
+
+
 def test_reusable_finish_uses_uniform_scale_only_after_full_scale_exhaustion(
     monkeypatch,
 ) -> None:
@@ -171,7 +224,12 @@ def test_reusable_finish_uses_uniform_scale_only_after_full_scale_exhaustion(
 
     def fake_sqp(population, *args, **kwargs):
         sqp_calls.append(tuple(population))
-        return _stage(f"sqp_{len(sqp_calls)}", population, False)
+        return _stage(
+            f"sqp_{len(sqp_calls)}",
+            population,
+            False,
+            final_metrics={"contact_count": 10},
+        )
 
     def fake_exact(population, *args, **kwargs):
         exact_calls.append(tuple(population))
@@ -263,6 +321,51 @@ def test_reusable_finish_can_accept_relaxed_scale_before_sqp(monkeypatch) -> Non
             "evidence": result.report["uniform_scale_relaxation"],
         }
     ]
+
+
+def test_preferred_relaxation_keeps_an_already_separated_full_scale_state(
+    monkeypatch,
+) -> None:
+    particles = (object(),)
+    monkeypatch.setattr(
+        sqp_exact_finish,
+        "evaluate_contacts",
+        lambda *args, **kwargs: _evaluation(0),
+    )
+    monkeypatch.setattr(
+        sqp_exact_finish,
+        "relax_uniform_scale",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("a valid full-scale state must not be shrunk")
+        ),
+    )
+    monkeypatch.setattr(
+        sqp_exact_finish,
+        "finish_sqp",
+        lambda population, *args, **kwargs: _stage(
+            "sqp",
+            population,
+            True,
+            reason="already_separated",
+            solver_reports=[],
+        ),
+    )
+
+    result = finish_sqp_exact(
+        particles,
+        np.zeros(3),
+        np.ones(3),
+        tolerance=1.0e-9,
+        clearance=0.0,
+        worker_python="python",
+        terminal_scale_policy="prefer_relaxed_0.999",
+    )
+
+    assert result.success
+    assert result.particles == particles
+    assert result.final_uniform_scale == 1.0
+    assert result.report["sqp"]["reason"] == "already_separated"
+    assert result.report["uniform_scale_relaxation_attempts"] == []
 
 
 def test_reusable_finish_continues_full_scale_when_early_relaxation_fails(
@@ -380,7 +483,9 @@ def test_reusable_finish_preserves_both_relaxation_attempts_during_fallback(
     monkeypatch.setattr(
         sqp_exact_finish,
         "finish_sqp",
-        lambda population, *args, **kwargs: _stage("sqp", population, False),
+        lambda population, *args, **kwargs: _stage(
+            "sqp", population, False, final_metrics={"contact_count": 10}
+        ),
     )
     monkeypatch.setattr(
         sqp_exact_finish,
@@ -435,7 +540,9 @@ def test_reusable_finish_does_not_claim_full_scale_success_when_all_paths_fail(
     monkeypatch.setattr(
         sqp_exact_finish,
         "finish_sqp",
-        lambda population, *args, **kwargs: _stage("sqp", population, False),
+        lambda population, *args, **kwargs: _stage(
+            "sqp", population, False, final_metrics={"contact_count": 10}
+        ),
     )
     monkeypatch.setattr(
         sqp_exact_finish,

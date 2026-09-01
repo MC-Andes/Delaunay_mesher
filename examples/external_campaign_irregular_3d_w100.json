@@ -208,7 +208,8 @@
     ],
     "minimum_irregularity": 0.12,
     "minimum_parallel_angle_degrees": 4,
-    "minimum_radial_separation_ratio": 0.002
+    "minimum_radial_separation_ratio": 0.002,
+    "polyhedron_strategy": "compact_chamfered_cube"
   },
   "placement": {
     "max_attempts_per_particle": 2000,

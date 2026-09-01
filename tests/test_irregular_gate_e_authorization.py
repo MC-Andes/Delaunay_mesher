@@ -11,12 +11,14 @@ import sys
 
 import pytest
 
-from external_postprocess.campaign import expand_campaign
+from external_postprocess.campaign import campaign_manifest, expand_campaign
 from external_postprocess.config import load_config
 from external_postprocess.irregular_campaign import (
     AUTHORIZATION_RELATIVE,
     CANARY_ROOT_RELATIVE,
     EXPECTED_GATE_A_RUNS,
+    GEOMETRY_GATE_MONTAGE_RELATIVE,
+    GEOMETRY_GATE_REPORT_RELATIVE,
     LAUNCHER_RELATIVE,
     OFFICIAL_CAMPAIGN_RELATIVE,
     PRODUCTION_CONFIG_RELATIVE,
@@ -26,6 +28,7 @@ from external_postprocess.irregular_gate_e_authorization import (
     IrregularGateEAuthorizationError,
     issue_irregular_gate_e_authorization,
     validate_irregular_gate_e_authorization,
+    verify_irregular_authorized_campaign_results,
 )
 
 
@@ -119,6 +122,61 @@ def _fixture_repository(
     launcher = repository.joinpath(*LAUNCHER_RELATIVE.parts)
     launcher.parent.mkdir(parents=True)
     launcher.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    geometry_report = repository.joinpath(*GEOMETRY_GATE_REPORT_RELATIVE.parts)
+    _write_json(
+        geometry_report,
+        {
+            "valid": True,
+            "contract": {
+                "dimension": 3,
+                "polyhedron_strategy": "compact_chamfered_cube",
+                "generated_face_count_range": [6, 10],
+                "maximum_mean_oriented_bounding_box_ratio": 1.55,
+                "maximum_particle_oriented_bounding_box_ratio": 2.0,
+            },
+            "generation": {
+                "requested_count": 1000,
+                "generated_count": 1000,
+                "regular_fallback_allowed": False,
+            },
+            "audit": {
+                "valid": True,
+                "particle_count": 1000,
+                "individual_contract": {
+                    "valid": True,
+                    "extrema": {
+                        "face_count": {"minimum": 5, "maximum": 10},
+                        "aspect_ratio": {"minimum": 1.0, "maximum": 1.35},
+                        "shape_irregularity": {"minimum": 0.12, "maximum": 0.4},
+                        "minimum_parallel_separation_degrees": {
+                            "minimum": 4.0,
+                            "maximum": 12.0,
+                        },
+                        "minimum_radial_separation_ratio": {
+                            "minimum": 0.002,
+                            "maximum": 0.02,
+                        },
+                        "oriented_bounding_box_ratio": {
+                            "minimum": 1.1,
+                            "maximum": 1.8,
+                        },
+                    },
+                },
+                "diversity": {
+                    "valid": True,
+                    "unique_fingerprint_fraction": 1.0,
+                    "maximum_fingerprint_multiplicity": 1,
+                    "distinct_face_count": 6,
+                    "distinct_irregularity_fraction": 1.0,
+                    "mean_oriented_bounding_box_ratio": 1.45,
+                    "maximum_oriented_bounding_box_ratio": 1.8,
+                },
+            },
+        },
+    )
+    montage = repository.joinpath(*GEOMETRY_GATE_MONTAGE_RELATIVE.parts)
+    montage.parent.mkdir(parents=True, exist_ok=True)
+    montage.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
     config = load_config(config_path)
     cases = {case.case_id: case for case in expand_campaign(config)}
     probe = _fake_probe()
@@ -165,6 +223,13 @@ def _fixture_repository(
                 "minimum_shape_irregularity": 0.2,
                 "minimum_parallel_separation_degrees": 5.0,
                 "minimum_radial_separation_ratio": 0.003,
+                "shape_diversity": {
+                    "valid": True,
+                    "unique_fingerprint_fraction": 1.0,
+                    "maximum_fingerprint_multiplicity": 1,
+                    "distinct_face_counts": [5, 6],
+                    "distinct_irregularity_count": 10,
+                },
             },
         }
         relaxation = (
@@ -172,13 +237,79 @@ def _fixture_repository(
             if early_relaxed or late_relaxed
             else None
         )
+        certified_short_circuit = not early_relaxed and not late_relaxed
+        sqp_worker_executed = late_relaxed
+        pybullet_worker_executed = not certified_short_circuit
+        zero_metrics = {
+            "contact_count": 0,
+            "wall_contact_count": 0,
+            "sum_delta_squared": 0.0,
+            "maximum_penetration": 0.0,
+        }
         placement = {
-            "algorithm_version": "pybullet_sqp_exact/2",
+            "algorithm_version": authorization_module.BACKEND_ALGORITHM_VERSION,
             "backend": "pybullet_sqp_exact",
+            "particle_count": 10,
+            "requested_count": 10,
+            "placed_count": 10,
+            "seed": case.seed,
+            "box_lower": [0.0, 0.0, 0.0],
+            "box_upper": [100.0, 200.0, 100.0],
+            "clearance": 0.0,
+            "tolerance": 1.0e-9,
+            "pipeline": {
+                "initializer": "certified_zero_contact_global_layers_maxrect",
+                "executed_solver_kernels": [
+                    "sqp_exact_finish.finish_sqp_exact"
+                ],
+            },
+            "initialization": {
+                "strategy": "deterministic_global_layers_maxrect",
+                "placement_seed": case.seed,
+                "sat_separated_growth": None,
+                "slot_capacity_gate": {
+                    "valid": True,
+                    "strategy": "deterministic_global_layers_maxrect",
+                    "dimension": 3,
+                    "particle_count": 10,
+                    "seed": case.seed,
+                    "box_lower": [0.0, 0.0, 0.0],
+                    "box_upper": [100.0, 200.0, 100.0],
+                    "slot_region_lower": [0.0, 0.0, 0.0],
+                    "slot_region_upper": [100.0, 200.0, 100.0],
+                    "separation": 0.0,
+                    "tolerance": 1.0e-9,
+                    "aabb_inside_container": True,
+                    "aabb_pairwise_interior_disjoint": True,
+                    "deterministic_ordering_by_particle_id": True,
+                    "maxrect_capacity_gate": True,
+                    "certified_pairwise_aabb_separation": 0.0,
+                    "certified_wall_clearance": 0.0,
+                    "layer_count": 1,
+                    "layer_axis": 1,
+                },
+                "initial_state_exactly_separated": True,
+                "initial_metrics": {
+                    "contact_count": 0,
+                    "wall_contact_count": 0,
+                    "sum_delta_squared": 0.0,
+                    "maximum_penetration": 0.0,
+                },
+            },
             "final_uniform_scale": final_scale,
             "full_scale_solver_attempted": not early_relaxed,
             "full_scale_solver_succeeded": not early_relaxed and not late_relaxed,
-            "sqp_worker_executed": not early_relaxed,
+            "sqp_worker_executed": sqp_worker_executed,
+            "pybullet_worker_executed": pybullet_worker_executed,
+            "pybullet": (
+                {
+                    "worker_executed": False,
+                    "skipped": True,
+                    "reason": "skipped_certified_zero_contact_initialization",
+                }
+                if certified_short_circuit
+                else {"worker_executed": True, "skipped": False}
+            ),
             "terminal_scale_policy": "prefer_relaxed_0.999",
             "uniform_scale_relaxation": relaxation,
             "contact_count": 0,
@@ -190,7 +321,18 @@ def _fixture_repository(
                 "sqp": (
                     None
                     if early_relaxed
-                    else {"solver_reports": [{"solver_version": "1.1.0"}]}
+                    else (
+                        {
+                            "success": True,
+                            "reason": "already_separated",
+                            "iterations": 0,
+                            "initial_metrics": zero_metrics,
+                            "final_metrics": zero_metrics,
+                            "solver_reports": [],
+                        }
+                        if certified_short_circuit
+                        else {"solver_reports": [{"solver_version": "1.1.0"}]}
+                    )
                 ),
                 "exact_handoff": None,
                 "post_exact_sqp": None,
@@ -198,6 +340,9 @@ def _fixture_repository(
                 "continuation_stages": [],
                 "uniform_scale_relaxation": relaxation,
                 "uniform_scale_relaxation_attempts": (
+                    []
+                    if certified_short_circuit
+                    else (
                     [
                         {
                             "attempt_order": "before_full_scale_sqp",
@@ -227,34 +372,43 @@ def _fixture_repository(
                             "evidence": _failed_relaxed_scale_evidence(),
                         }
                         ]
-                    )
+                    ))
                 ),
+                "initial_metrics_recomputed": zero_metrics,
                 "final_uniform_scale": final_scale,
                 "full_scale_solver_attempted": not early_relaxed,
                 "full_scale_solver_succeeded": (
                     not early_relaxed and not late_relaxed
                 ),
-                "sqp_worker_executed": not early_relaxed,
+                "sqp_worker_executed": sqp_worker_executed,
                 "terminal_scale_policy": "prefer_relaxed_0.999",
             },
             "versions": {
-                "osqp": [] if early_relaxed else ["1.1.0"],
+                "osqp": [] if not sqp_worker_executed else ["1.1.0"],
                 "controller_python": probe["controller"]["python"],
                 "controller_executable": probe["controller"]["executable"],
                 "numpy": probe["controller"]["numpy"],
-                "pybullet_distribution": probe["pybullet"][
-                    "pybullet_distribution"
-                ],
-                "pybullet_api_version": probe["pybullet"][
-                    "pybullet_api_version"
-                ],
+                "pybullet_distribution": (
+                    probe["pybullet"]["pybullet_distribution"]
+                    if pybullet_worker_executed
+                    else None
+                ),
+                "pybullet_api_version": (
+                    probe["pybullet"]["pybullet_api_version"]
+                    if pybullet_worker_executed
+                    else None
+                ),
                 "sqp_worker_python": (
-                    None if early_relaxed else probe["sqp"]["worker_python"]
+                    probe["sqp"]["worker_python"]
+                    if sqp_worker_executed
+                    else None
                 ),
                 "sqp_worker_executable": (
-                    None if early_relaxed else probe["sqp"]["worker_executable"]
+                    probe["sqp"]["worker_executable"]
+                    if sqp_worker_executed
+                    else None
                 ),
-                "sqp_numpy": None if early_relaxed else probe["sqp"]["numpy"],
+                "sqp_numpy": probe["sqp"]["numpy"] if sqp_worker_executed else None,
             },
         }
         resolved = json.loads(json.dumps(config.to_dict()))
@@ -286,6 +440,7 @@ def _fixture_repository(
                 "backend": "pybullet_sqp_exact",
                 "row": row,
                 "files": files,
+                "directories": ["audit"],
             },
         )
 
@@ -310,6 +465,138 @@ def _fixture_repository(
         "authorization": repository.joinpath(*AUTHORIZATION_RELATIVE.parts),
         "campaign": repository.joinpath(*OFFICIAL_CAMPAIGN_RELATIVE.parts),
     }
+
+
+def _complete_summary_row(config, case) -> dict[str, str]:
+    fraction = str(config.coarse_aggregate[case.coarse_aggregate_code])
+    return {
+        "case_id": case.case_id,
+        "status": "ok",
+        "seed": str(case.seed),
+        "particle_count": "10",
+        "requested_aggregate_fraction": fraction,
+        "realized_aggregate_fraction": fraction,
+        "gradation_error": "0.0",
+        "requested_elongated_fraction": "0.0",
+        "realized_elongated_fraction": "0.0",
+        "node_count": "1",
+        "element_count": "1",
+        "placement_backend": "pybullet_sqp_exact",
+        "final_uniform_scale": "1.0",
+        "contact_count": "0",
+        "wall_contact_count": "0",
+        "sum_delta_squared": "0.0",
+        "maximum_penetration": "0.0",
+        "error": "",
+    }
+
+
+def _write_official_campaign(paths: dict[str, Path]) -> tuple[dict[str, object], object]:
+    repository = paths["repository"]
+    config = load_config(paths["config"])
+    issued = issue_irregular_gate_e_authorization(repository_root=repository)
+    authorization = validate_irregular_gate_e_authorization(
+        repository_root=repository,
+        production_config=paths["config"],
+        campaign_outdir=paths["campaign"],
+        authorization_path=paths["authorization"],
+        backend="pybullet_sqp_exact",
+    )
+    assert issued["authorization_payload_sha256"] == authorization[
+        "authorization_payload_sha256"
+    ]
+    authorization["mode"] = "authorized_campaign"
+
+    first_run = EXPECTED_GATE_A_RUNS[0]
+    first_case_id = first_run.rsplit("_run", 1)[0]
+    template_audit = (
+        repository.joinpath(*CANARY_ROOT_RELATIVE.parts)
+        / first_run
+        / "cases"
+        / first_case_id
+        / "audit"
+    )
+    templates = {
+        name: json.loads((template_audit / name).read_text(encoding="utf-8"))
+        for name in (
+            "validation_report.json",
+            "placement_report.json",
+            "topology_report.json",
+            "roundtrip_report.json",
+        )
+    }
+    campaign = paths["campaign"]
+    campaign.mkdir(parents=True)
+    (campaign / ".gate_e_campaign.lock").write_text("", encoding="utf-8")
+    cases = tuple(expand_campaign(config))
+    rows: list[dict[str, str]] = []
+    for case in cases:
+        row = _complete_summary_row(config, case)
+        rows.append(row)
+        case_root = campaign / "cases" / case.case_id
+        audit = case_root / "audit"
+        for name, payload in templates.items():
+            _write_json(audit / name, payload)
+        resolved = json.loads(json.dumps(config.to_dict()))
+        resolved["case"] = case.to_dict()
+        resolved["sample_report"] = {}
+        _write_json(audit / "resolved_config.json", resolved)
+        (case_root / "Input_nodos.txt").write_text("test\n", encoding="utf-8")
+        files = {
+            path.relative_to(case_root).as_posix(): _sha256(path)
+            for path in sorted(case_root.rglob("*"))
+            if path.is_file()
+        }
+        _write_json(
+            audit / "completion_record.json",
+            {
+                "case_id": case.case_id,
+                "backend": "pybullet_sqp_exact",
+                "row": row,
+                "files": files,
+                "directories": ["audit"],
+            },
+        )
+    with (campaign / "campaign_summary.csv").open(
+        "w", encoding="utf-8", newline=""
+    ) as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=authorization_module.SUMMARY_FIELDS,
+            lineterminator="\n",
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+    manifest = campaign_manifest(config)
+    manifest.update(
+        {
+            "format_version": 1,
+            "generator": "external_postprocess",
+            "selected_case_count": 72,
+            "selected_case_ids": [case.case_id for case in cases],
+            "successful_case_count": 72,
+            "failed_case_count": 0,
+            "resolved_config": config.to_dict(),
+            "gate_e_execution": {
+                "mode": "authorized_campaign",
+                "campaign_execution_allowed": True,
+                "authorization_file_sha256": authorization[
+                    "authorization_file_sha256"
+                ],
+                "protected_case_ids": [],
+                "provenance": "irregular_gate_a_authorized_production",
+            },
+        }
+    )
+    _write_json(campaign / "campaign_manifest.json", manifest)
+    return authorization, config
+
+
+def _refresh_case_completion_hash(case_root: Path, relative: str) -> None:
+    completion_path = case_root / "audit/completion_record.json"
+    completion = json.loads(completion_path.read_text(encoding="utf-8"))
+    completion["files"][relative] = _sha256(case_root / relative)
+    _write_json(completion_path, completion)
 
 
 def _mutate_first_placement(
@@ -344,6 +631,53 @@ def _mutate_first_placement(
     _write_json(completion_path, completion)
 
 
+def test_irregular_authorization_accepts_the_certified_guillotine_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _fixture_repository(tmp_path, monkeypatch)
+    _mutate_first_placement(
+        paths,
+        ("initialization", "strategy"),
+        "deterministic_concentrated_guillotine",
+    )
+    _mutate_first_placement(
+        paths,
+        ("pipeline", "initializer"),
+        "certified_zero_contact_concentrated_guillotine",
+    )
+    _mutate_first_placement(
+        paths,
+        ("initialization", "slot_capacity_gate", "strategy"),
+        "deterministic_concentrated_guillotine",
+    )
+    for name, value in (
+        ("guillotine_capacity_gate", True),
+        ("minimum_useful_free_span", 5.0),
+        (
+            "split_policy",
+            "minimum_dead_volume_then_maximum_volume_concentration",
+        ),
+        (
+            "global_layers_maxrect_attempt",
+            {
+                "valid": False,
+                "reason": "global_layers_maxrect_exhausted",
+            },
+        ),
+    ):
+        _mutate_first_placement(
+            paths,
+            ("initialization", "slot_capacity_gate", name),
+            value,
+        )
+
+    authorization = issue_irregular_gate_e_authorization(
+        repository_root=paths["repository"]
+    )
+
+    assert authorization["campaign_execution_allowed"] is True
+
+
 def test_irregular_authorization_is_atomic_profile_specific_and_read_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -356,7 +690,9 @@ def test_irregular_authorization_is_atomic_profile_specific_and_read_only(
     assert issued["campaign_execution_allowed"] is True
     assert issued["authorization_kind"] == "irregular_production_campaign"
     assert issued["protected_case_ids"] == []
-    assert issued["evidence"]["gate_a_canaries"]["passed_runs"] == 2
+    assert issued["evidence"]["gate_a_canaries"]["passed_runs"] == len(
+        EXPECTED_GATE_A_RUNS
+    )
     assert paths["authorization"].is_file()
     before = paths["authorization"].read_bytes()
     validated = validate_irregular_gate_e_authorization(
@@ -370,6 +706,15 @@ def test_irregular_authorization_is_atomic_profile_specific_and_read_only(
     assert paths["authorization"].read_bytes() == before
     assert not tuple(paths["authorization"].parent.glob(".*.tmp"))
 
+    with pytest.raises(
+        IrregularGateEAuthorizationError,
+        match="destination must be fresh",
+    ):
+        issue_irregular_gate_e_authorization(
+            repository_root=paths["repository"]
+        )
+    assert paths["authorization"].read_bytes() == before
+
 
 def test_irregular_authorization_rejects_changed_canary_after_issue(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -379,7 +724,9 @@ def test_irregular_authorization_rejects_changed_canary_after_issue(
     validation = (
         paths["repository"].joinpath(*CANARY_ROOT_RELATIVE.parts)
         / EXPECTED_GATE_A_RUNS[0]
-        / "cases/CA2_A2_G1_R01/audit/validation_report.json"
+        / "cases"
+        / EXPECTED_GATE_A_RUNS[0].rsplit("_run", 1)[0]
+        / "audit/validation_report.json"
     )
     payload = json.loads(validation.read_text(encoding="utf-8"))
     payload["geometry"]["minimum_shape_irregularity"] = 0.01
@@ -396,6 +743,52 @@ def test_irregular_authorization_rejects_changed_canary_after_issue(
             authorization_path=paths["authorization"],
             backend="pybullet_sqp_exact",
         )
+
+
+def test_irregular_authorization_rejects_changed_geometry_gate_after_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _fixture_repository(tmp_path, monkeypatch)
+    issue_irregular_gate_e_authorization(repository_root=paths["repository"])
+    report_path = paths["repository"].joinpath(*GEOMETRY_GATE_REPORT_RELATIVE.parts)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["audit"]["diversity"]["unique_fingerprint_fraction"] = 0.5
+    _write_json(report_path, report)
+
+    with pytest.raises(
+        IrregularGateEAuthorizationError,
+        match="geometry gate|geometry-gate",
+    ):
+        validate_irregular_gate_e_authorization(
+            repository_root=paths["repository"],
+            production_config=paths["config"],
+            campaign_outdir=paths["campaign"],
+            authorization_path=paths["authorization"],
+            backend="pybullet_sqp_exact",
+        )
+
+
+def test_irregular_authorization_rejects_uninventoried_canary_artifact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _fixture_repository(tmp_path, monkeypatch)
+    run_id = EXPECTED_GATE_A_RUNS[0]
+    case_id = run_id.rsplit("_run", 1)[0]
+    extra = (
+        paths["repository"].joinpath(*CANARY_ROOT_RELATIVE.parts)
+        / run_id
+        / "cases"
+        / case_id
+        / "audit"
+        / "uninventoried.json"
+    )
+    extra.write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(
+        IrregularGateEAuthorizationError,
+        match="exact case tree",
+    ):
+        issue_irregular_gate_e_authorization(repository_root=paths["repository"])
 
 
 @pytest.mark.parametrize(
@@ -430,55 +823,30 @@ def test_irregular_authorization_rejects_terminal_metric_or_scale(
         issue_irregular_gate_e_authorization(repository_root=paths["repository"])
 
 
-def test_irregular_authorization_accepts_early_relaxed_route_without_forging_sqp_versions(
+def test_irregular_authorization_rejects_relaxing_a_certified_full_scale_state_early(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     paths = _fixture_repository(tmp_path, monkeypatch, early_relaxed=True)
 
-    issued = issue_irregular_gate_e_authorization(
-        repository_root=paths["repository"]
-    )
-
-    evidence = issued["evidence"]["gate_a_canaries"]
-    assert evidence["worker_probe"]["sqp"]["worker_executable"] == "/test/sqp"
-    assert [run["final_uniform_scale"] for run in evidence["runs"]] == [
-        0.999,
-        0.999,
-    ]
-    for run_id in EXPECTED_GATE_A_RUNS:
-        case_id = run_id.rsplit("_run", 1)[0]
-        placement = json.loads(
-            (
-                paths["repository"].joinpath(*CANARY_ROOT_RELATIVE.parts)
-                / run_id
-                / "cases"
-                / case_id
-                / "audit/placement_report.json"
-            ).read_text(encoding="utf-8")
-        )
-        assert placement["sqp_exact"]["full_scale_solver_attempted"] is False
-        assert placement["sqp_exact"]["sqp"] is None
-        assert placement["versions"]["sqp_worker_python"] is None
-        assert placement["versions"]["sqp_worker_executable"] is None
-        assert placement["versions"]["sqp_numpy"] is None
+    with pytest.raises(
+        IrregularGateEAuthorizationError,
+        match="unnecessarily|full-scale",
+    ):
+        issue_irregular_gate_e_authorization(repository_root=paths["repository"])
 
 
-def test_irregular_authorization_accepts_late_relaxed_fallback_history(
+def test_irregular_authorization_rejects_relaxing_a_certified_full_scale_state_late(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     paths = _fixture_repository(tmp_path, monkeypatch, late_relaxed=True)
 
-    issued = issue_irregular_gate_e_authorization(
-        repository_root=paths["repository"]
-    )
-
-    assert [
-        run["final_uniform_scale"]
-        for run in issued["evidence"]["gate_a_canaries"]["runs"]
-    ] == [0.999, 0.999]
+    with pytest.raises(
+        IrregularGateEAuthorizationError,
+        match="unnecessarily|full-scale",
+    ):
+        issue_irregular_gate_e_authorization(repository_root=paths["repository"])
 
 
-@pytest.mark.parametrize("late_relaxed", (False, True))
 @pytest.mark.parametrize(
     "attempts",
     (
@@ -496,12 +864,9 @@ def test_irregular_authorization_accepts_late_relaxed_fallback_history(
 def test_irregular_authorization_rejects_incomplete_full_scale_attempt_history(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    late_relaxed: bool,
     attempts: object,
 ) -> None:
-    paths = _fixture_repository(
-        tmp_path, monkeypatch, late_relaxed=late_relaxed
-    )
+    paths = _fixture_repository(tmp_path, monkeypatch, late_relaxed=True)
     _mutate_first_placement(
         paths,
         ("sqp_exact", "uniform_scale_relaxation_attempts"),
@@ -522,6 +887,50 @@ def test_irregular_authorization_rejects_incomplete_full_scale_attempt_history(
             ("algorithm_version",),
             "pybullet_sqp_exact/1",
             id="algorithm-version-old",
+        ),
+        pytest.param(
+            ("initialization", "strategy"),
+            "oriented_aabb_guillotine",
+            id="initializer-strategy-legacy-guillotine",
+        ),
+        pytest.param(
+            ("initialization", "strategy"),
+            "sat_separated_growth",
+            id="initializer-strategy-legacy-sat-growth",
+        ),
+        pytest.param(
+            ("pipeline", "initializer"),
+            "certified_zero_contact_slots_or_sat_growth",
+            id="initializer-pipeline-legacy",
+        ),
+        pytest.param(
+            ("initialization", "slot_capacity_gate"),
+            _DELETE,
+            id="slot-capacity-gate-missing",
+        ),
+        pytest.param(
+            ("initialization", "slot_capacity_gate", "valid"),
+            False,
+            id="slot-capacity-gate-invalid",
+        ),
+        pytest.param(
+            ("initialization", "slot_capacity_gate", "particle_count"),
+            11,
+            id="slot-capacity-gate-count-changed",
+        ),
+        pytest.param(
+            (
+                "initialization",
+                "slot_capacity_gate",
+                "certified_wall_clearance",
+            ),
+            0.1,
+            id="slot-capacity-gate-clearance-changed",
+        ),
+        pytest.param(
+            ("initialization", "sat_separated_growth"),
+            {"success": True},
+            id="sat-growth-fallback-forged",
         ),
         pytest.param(
             ("full_scale_solver_attempted",),
@@ -814,6 +1223,147 @@ def test_irregular_authorization_rejects_invalid_early_relaxed_provenance(
 
     with pytest.raises(IrregularGateEAuthorizationError):
         issue_irregular_gate_e_authorization(repository_root=paths["repository"])
+
+
+def test_final_verifier_requires_exact_manifest_and_managed_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _fixture_repository(tmp_path, monkeypatch)
+    authorization, _config = _write_official_campaign(paths)
+
+    verified = verify_irregular_authorized_campaign_results(
+        authorization=authorization,
+        repository_root=paths["repository"],
+        campaign_outdir=paths["campaign"],
+    )
+    assert verified["valid"] is True
+    assert len(verified["campaign_manifest_sha256"]) == 64
+
+    manifest_path = paths["campaign"] / "campaign_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["gate_e_execution"]["provenance"] = "isolated_pybullet_sqp_exact_canary"
+    _write_json(manifest_path, manifest)
+    with pytest.raises(IrregularGateEAuthorizationError, match="provenance"):
+        verify_irregular_authorized_campaign_results(
+            authorization=authorization,
+            repository_root=paths["repository"],
+            campaign_outdir=paths["campaign"],
+        )
+
+    manifest["gate_e_execution"]["provenance"] = (
+        "irregular_gate_a_authorized_production"
+    )
+    _write_json(manifest_path, manifest)
+    unmanaged = paths["campaign"] / "unmanaged.txt"
+    unmanaged.write_text("no\n", encoding="utf-8")
+    with pytest.raises(IrregularGateEAuthorizationError, match="unmanaged entries"):
+        verify_irregular_authorized_campaign_results(
+            authorization=authorization,
+            repository_root=paths["repository"],
+            campaign_outdir=paths["campaign"],
+        )
+
+
+def test_final_verifier_reaudits_gate_evidence_and_worker_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _fixture_repository(tmp_path, monkeypatch)
+    authorization, config = _write_official_campaign(paths)
+    first_case = next(iter(expand_campaign(config)))
+    case_root = paths["campaign"] / "cases" / first_case.case_id
+    placement_path = case_root / "audit/placement_report.json"
+    placement = json.loads(placement_path.read_text(encoding="utf-8"))
+    placement["versions"]["controller_executable"] = "/forged/controller"
+    _write_json(placement_path, placement)
+    _refresh_case_completion_hash(case_root, "audit/placement_report.json")
+
+    with pytest.raises(IrregularGateEAuthorizationError, match="worker environment"):
+        verify_irregular_authorized_campaign_results(
+            authorization=authorization,
+            repository_root=paths["repository"],
+            campaign_outdir=paths["campaign"],
+        )
+
+    placement["versions"]["controller_executable"] = _fake_probe()["controller"][
+        "executable"
+    ]
+    _write_json(placement_path, placement)
+    _refresh_case_completion_hash(case_root, "audit/placement_report.json")
+    authorization_path = paths["authorization"]
+    authorization_bytes = authorization_path.read_bytes()
+    persisted_authorization = json.loads(authorization_bytes)
+    persisted_authorization["timestamp"] = "forged"
+    _write_json(authorization_path, persisted_authorization)
+
+    with pytest.raises(
+        IrregularGateEAuthorizationError,
+        match="authorization file changed during campaign",
+    ):
+        verify_irregular_authorized_campaign_results(
+            authorization=authorization,
+            repository_root=paths["repository"],
+            campaign_outdir=paths["campaign"],
+        )
+
+    authorization_path.write_bytes(authorization_bytes)
+    geometry_path = paths["repository"].joinpath(
+        *GEOMETRY_GATE_REPORT_RELATIVE.parts
+    )
+    geometry = json.loads(geometry_path.read_text(encoding="utf-8"))
+    geometry["post_authorization_tamper"] = True
+    _write_json(geometry_path, geometry)
+
+    with pytest.raises(
+        IrregularGateEAuthorizationError,
+        match="geometry-gate evidence changed during campaign",
+    ):
+        verify_irregular_authorized_campaign_results(
+            authorization=authorization,
+            repository_root=paths["repository"],
+            campaign_outdir=paths["campaign"],
+        )
+
+
+def test_progressive_launcher_rejects_an_existing_authorization(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    launcher = repository / "scripts/run_irregular_progressive_gates_3d.sh"
+    launcher.parent.mkdir(parents=True)
+    shutil.copy2(ROOT / "scripts/run_irregular_progressive_gates_3d.sh", launcher)
+    authorization = repository.joinpath(*AUTHORIZATION_RELATIVE.parts)
+    authorization.parent.mkdir(parents=True)
+    authorization.write_text("{}\n", encoding="utf-8")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    hostname = fake_bin / "hostname"
+    hostname.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"-I\" ]; then\n"
+        "  echo 100.94.81.39\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    hostname.chmod(0o755)
+
+    completed = subprocess.run(
+        [str(launcher)],
+        text=True,
+        capture_output=True,
+        check=False,
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "CAMPAIGN_PYTHON": sys.executable,
+            "IRREGULAR_REMOTE_EXECUTION": "1",
+        },
+    )
+
+    assert completed.returncode == 2
+    assert "autorización 3D ya existe y es inmutable" in completed.stderr
+    assert not repository.joinpath(*CANARY_ROOT_RELATIVE.parts).exists()
 
 
 def test_irregular_launcher_fails_before_creating_state_without_authorization(

@@ -29,6 +29,7 @@ from external_postprocess.shape_generation import (
     section_particle,
     shape_irregularity_index,
 )
+from external_postprocess.validation import shape_fingerprint, validate_shape_diversity
 
 
 def _sample(particle_id, measure, ratio, elongated=False):
@@ -133,6 +134,56 @@ def test_shape_generation_is_seed_deterministic():
     np.testing.assert_array_equal(first.vertices, second.vertices)
     assert first.facets == second.facets
     assert first.measure == second.measure
+
+
+def test_shape_fingerprint_is_rigid_scale_invariant_and_detects_diversity():
+    shapes = tuple(
+        generate_shape(
+            _sample(index, 90.0 + index, 1.2),
+            3,
+            314159 + index,
+            face_count_range=(5, 10),
+            radial_jitter=0.28,
+            minimum_irregularity=0.12,
+            minimum_parallel_angle_degrees=4.0,
+            minimum_radial_separation_ratio=0.002,
+        )
+        for index in range(1, 41)
+    )
+    rotation = np.array(
+        [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    )
+    transformed = shapes[0].vertices @ rotation.T * 3.75 + np.array([9.0, -4.0, 2.0])
+
+    assert shape_fingerprint(shapes[0].vertices, shapes[0].facets) == shape_fingerprint(
+        transformed, shapes[0].facets
+    )
+    report = validate_shape_diversity(shapes)
+    assert report["valid"] is True
+    assert report["unique_fingerprint_fraction"] == 1.0
+    assert report["maximum_fingerprint_multiplicity"] == 1
+    assert len(report["distinct_face_counts"]) >= 2
+    assert report["distinct_irregularity_count"] == len(shapes)
+
+
+def test_shape_diversity_rejects_reused_templates_even_after_similarity_transform():
+    shape = generate_shape(
+        _sample(1, 90.0, 1.2),
+        3,
+        271828,
+        face_count_range=(7, 7),
+    )
+    copies = tuple(
+        shape.with_vertices(shape.vertices * scale + np.array([10.0 * index, 0.0, 0.0]))
+        for index, scale in enumerate((1.0, 1.5, 2.0, 2.5), start=1)
+    )
+
+    report = validate_shape_diversity(copies)
+    assert report["valid"] is False
+    assert report["unique_fingerprint_count"] == 1
+    assert report["maximum_fingerprint_multiplicity"] == 4
+    assert "único conteo" in " ".join(report["problems"])
+    assert "constante" in " ".join(report["problems"])
 
 
 def test_sat_2d_distinguishes_overlap_touching_clearance_and_separation():

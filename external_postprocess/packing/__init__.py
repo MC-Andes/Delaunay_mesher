@@ -40,6 +40,7 @@ from .exact_finish import (
 )
 from .fire import FireResult, FireState, run_fire, update_fire_velocities
 from .legacy import LegacyGrowthBackend
+from .irregular_slot_packing_2d import IrregularSlot2DBackend
 from .optimization_finish import (
     ContactQpProblem,
     GuardConstraint,
@@ -65,6 +66,7 @@ from .rotations import (
 
 _BACKENDS = {
     LegacyGrowthBackend.name: LegacyGrowthBackend,
+    IrregularSlot2DBackend.name: IrregularSlot2DBackend,
     BlueNoiseFireBackend.name: BlueNoiseFireBackend,
     PyBulletSqpExactBackend.name: PyBulletSqpExactBackend,
 }
@@ -125,6 +127,7 @@ __all__ = [
     "JointProgressAssessment",
     "IsolatedWorkerSettings",
     "LegacyGrowthBackend",
+    "IrregularSlot2DBackend",
     "PackingBackend",
     "PyBulletSqpExactBackend",
     "PyBulletSqpExactSettings",

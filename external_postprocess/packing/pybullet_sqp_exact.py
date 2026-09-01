@@ -1,12 +1,11 @@
-"""Motor de producción PyBullet seguido de SQP y acabado exacto.
+"""Backend exacto con inicialización certificada y terminación SQP opcional.
 
-Este adaptador no contiene deliberadamente física ni optimización final propia.
-Reproduce el reinicio cero del inicializador de ruido azul validado y delega, en
-orden, en :func:`simulate_population` y :func:`finish_sqp_exact`. La aceptación
-es de cierre seguro: todas las métricas finales de contacto deben ser exactamente
-cero, el validador SAT independiente de todos los pares debe aprobar y cada
-partícula original debe conservarse rígidamente a escala uno o mediante la única
-semejanza ``0.999`` aprobada.
+La inicialización construye primero una pose separada y la certifica con el SAT
+del controlador. Una pose que ya satisface el contrato no se entrega a PyBullet:
+la dinámica de contacto no puede mejorar cero y, en redes densas irregulares,
+puede convertirlo en miles de penetraciones que luego exigen un terminador caro.
+La aceptación sigue siendo de cierre seguro mediante métricas exactamente nulas,
+SAT independiente de todos los pares y preservación de cada partícula.
 """
 
 from __future__ import annotations
@@ -16,23 +15,30 @@ import math
 import os
 from pathlib import Path
 import platform
+import sys
 from time import perf_counter
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from ..placement import PlacementError, PlacementResult, PlacementSettings, PlacedParticle
+from ..placement import (
+    PlacementError,
+    PlacementResult,
+    PlacementSettings,
+    PlacedParticle,
+)
 from ..shape_generation import ConvexParticle
 from .base import BlueNoiseSettings, box_bounds
-from .blue_noise import precondition_centers
-from .blue_noise_fire import initialize_polyhedra
 from .contact import evaluate_contacts
 from .diagnostics import json_safe
 from .exact_finish import independent_validate_exact
 from .optimization_finish import SqpFinishSettings
+from .irregular_slot_packing import (
+    IrregularSlotPackingError,
+    pack_irregular_slots,
+)
 from .pybullet_reference import (
     PyBulletReferenceSettings,
-    simulate_population,
 )
 from .scale_relaxation import RELAXED_UNIFORM_SCALE
 from .sqp_exact_finish import (
@@ -47,7 +53,23 @@ from .sqp_exact_finish import (
 
 
 BACKEND_FORMAT_VERSION = 1
-BACKEND_ALGORITHM_VERSION = "pybullet_sqp_exact/2"
+BACKEND_ALGORITHM_VERSION = "pybullet_sqp_exact/4"
+_CERTIFIED_SLOT_INITIALIZERS = {
+    "deterministic_global_layers_maxrect": (
+        "certified_zero_contact_global_layers_maxrect"
+    ),
+    "deterministic_concentrated_guillotine": (
+        "certified_zero_contact_concentrated_guillotine"
+    ),
+}
+
+
+class _CertifiedInitializerFailure(ValueError):
+    """Fallo rápido que conserva el diagnóstico certificable original."""
+
+    def __init__(self, message: str, capacity_report: Mapping[str, Any]):
+        super().__init__(message)
+        self.capacity_report = dict(capacity_report)
 
 
 def _strict_dataclass(
@@ -309,44 +331,104 @@ def _scale_evidence_valid(
     )
 
 
-def _initial_restart_zero(
+def _placed_from_slot(
+    particles: Sequence[ConvexParticle],
+    slot_result: Any,
+) -> tuple[PlacedParticle, ...]:
+    source_by_id = {particle.particle_id: particle for particle in particles}
+    placed: list[PlacedParticle] = []
+    for placement in slot_result.placements:
+        particle = source_by_id[placement.particle_id]
+        vertices = (
+            particle.vertices @ placement.orientation.T + placement.translation
+        )
+        placed.append(
+            PlacedParticle(
+                particle_id=particle.particle_id,
+                class_id=particle.class_id,
+                size_bin=particle.size_bin,
+                diameter=particle.diameter,
+                target_measure=particle.target_measure,
+                elongated=particle.elongated,
+                target_aspect_ratio=particle.target_aspect_ratio,
+                center=np.mean(vertices, axis=0),
+                orientation=placement.orientation,
+                vertices=vertices,
+                facets=particle.facets,
+                aspect_ratio=particle.aspect_ratio,
+                measure=particle.measure,
+            )
+        )
+    return tuple(placed)
+
+
+def _initial_separated_state(
     particles: tuple[ConvexParticle, ...],
     box: Any,
     seed: int,
     placement: PlacementSettings,
     numerical: PyBulletSqpExactSettings,
 ) -> tuple[tuple[PlacedParticle, ...], dict[str, Any]]:
-    """Reproduce exactamente el árbol de semillas del reinicio cero de referencia."""
+    """Construye un estado inicial certificado sin contactos ni paredes.
 
-    root = np.random.SeedSequence(int(seed))
-    restart = root.spawn(placement.max_restarts + 1)[0]
-    blue_sequence, orientation_sequence = restart.spawn(2)
-    blue_seed = int(blue_sequence.generate_state(1, dtype=np.uint64)[0])
+    Las dos rutas aprobadas construyen slots AABB orientados y disjuntos. La
+    primera usa capas globales/MaxRects; la segunda es una partición guillotina
+    concentrada para gradaciones muy polidispersas. Un fallo de ambas termina
+    inmediatamente y nunca deriva a tanteos SAT de costo patológico.
+    """
+
     lower, upper = box_bounds(box, 3)
-    blue = precondition_centers(
-        particles,
-        box,
-        blue_seed,
-        numerical.blue_noise,
-    )
-    population = initialize_polyhedra(
-        particles,
-        blue.centers,
+    try:
+        slots = pack_irregular_slots(
+            particles,
+            box,
+            int(seed),
+            separation=float(placement.clearance),
+            tolerance=float(placement.tolerance),
+            orientation_candidates=24,
+        )
+    except IrregularSlotPackingError as error:
+        raise _CertifiedInitializerFailure(
+            "certified global slot initialization failed fast: "
+            f"{error}",
+            error.report,
+        ) from error
+    population = _placed_from_slot(particles, slots)
+    strategy_report: Mapping[str, Any] = slots.report
+    strategy = strategy_report.get("strategy")
+    pipeline_initializer = _CERTIFIED_SLOT_INITIALIZERS.get(strategy)
+    if pipeline_initializer is None:
+        raise ValueError(f"unapproved certified slot strategy: {strategy!r}")
+
+    evaluation = evaluate_contacts(
+        population,
         lower,
         upper,
-        np.random.default_rng(orientation_sequence),
         tolerance=placement.tolerance,
+        clearance=placement.clearance,
     )
+    metrics = _metrics(evaluation)
+    if not _exact_zero(metrics):
+        raise ValueError(
+            "initialization returned a state without an exact zero-contact "
+            f"certificate: {metrics}"
+        )
     return population, {
-        "restart_index": 0,
+        "strategy": strategy,
+        "pipeline_initializer": pipeline_initializer,
         "placement_seed": int(seed),
         "requested_max_restarts": int(placement.max_restarts),
-        "executed_restart_count": 1,
-        "restart_seed_words": [int(value) for value in restart.generate_state(4)],
-        "blue_noise_seed": blue_seed,
-        "blue_noise_settings": asdict(numerical.blue_noise),
-        "blue_noise": blue.report,
-        "orientation_policy": "deterministic_uniform_quaternion_from_restart_zero",
+        "executed_restart_count": int(
+            strategy_report.get("restarts_used", 0)
+        )
+        + 1,
+        "slot_capacity_gate": strategy_report,
+        "sat_separated_growth": None,
+        "blue_noise_settings_retained_for_compatibility": asdict(
+            numerical.blue_noise
+        ),
+        "initial_metrics": metrics,
+        "initial_state_exactly_separated": True,
     }
 
 
@@ -405,6 +487,7 @@ class PyBulletSqpExactBackend:
                 "full_scale_solver_attempted": None,
                 "full_scale_solver_succeeded": None,
                 "sqp_worker_executed": None,
+                "pybullet_worker_executed": None,
                 "terminal_scale_policy": self.settings.terminal_scale_policy,
                 "contact_count": None,
                 "wall_contact_count": None,
@@ -449,6 +532,7 @@ class PyBulletSqpExactBackend:
                 "full_scale_solver_attempted": None,
                 "full_scale_solver_succeeded": None,
                 "sqp_worker_executed": None,
+                "pybullet_worker_executed": None,
                 "terminal_scale_policy": self.settings.terminal_scale_policy,
                 "contact_count": None,
                 "wall_contact_count": None,
@@ -511,11 +595,20 @@ class PyBulletSqpExactBackend:
                 "backend_settings": asdict(self.settings),
                 "paths": paths,
                 "pipeline": {
-                    "initializer": "blue_noise_restart_zero",
+                    "initializer": (
+                        initialization.get("pipeline_initializer")
+                        if isinstance(initialization, Mapping)
+                        else None
+                    ),
                     "solver_kernels": [
                         "pybullet_reference.simulate_population",
                         "sqp_exact_finish.finish_sqp_exact",
                     ],
+                    "executed_solver_kernels": (
+                        []
+                        if finish_report is None
+                        else ["sqp_exact_finish.finish_sqp_exact"]
+                    ),
                     "approved_uniform_scales": [1.0, RELAXED_UNIFORM_SCALE],
                     "terminal_scale_policy": self.settings.terminal_scale_policy,
                     "terminal_contact_policy": "exact_zero",
@@ -541,6 +634,11 @@ class PyBulletSqpExactBackend:
                     None
                     if finish_report is None
                     else finish_report.get("sqp_worker_executed")
+                ),
+                "pybullet_worker_executed": (
+                    None
+                    if simulation_report is None
+                    else simulation_report.get("worker_executed")
                 ),
                 "terminal_scale_policy": (
                     self.settings.terminal_scale_policy
@@ -588,7 +686,7 @@ class PyBulletSqpExactBackend:
 
         try:
             phase_started = perf_counter()
-            initial, initialization = _initial_restart_zero(
+            initial, initialization = _initial_separated_state(
                 items, box, int(seed), placement, self.settings
             )
             timings["initialization"] = perf_counter() - phase_started
@@ -602,36 +700,45 @@ class PyBulletSqpExactBackend:
             initial_metrics = _metrics(initial_evaluation)
             trace.append(
                 {
-                    "phase": "blue_noise_restart_zero",
+                    "phase": "certified_zero_contact_initialization",
                     "step": 0,
                     **initial_metrics,
                 }
             )
 
-            phase = "pybullet"
+            phase = "pybullet_skip"
             phase_started = perf_counter()
-            simulation = simulate_population(
-                initial,
-                (lower, upper),
-                self.settings.pybullet,
-                tolerance=placement.tolerance,
-                clearance=placement.clearance,
-                worker_python=paths["pybullet_python"],
-            )
+            simulation_particles = initial
+            simulation_report = {
+                "format_version": 1,
+                "success": True,
+                "reason": "skipped_certified_zero_contact_initialization",
+                "skipped": True,
+                "worker_executed": False,
+                "settings": asdict(self.settings.pybullet),
+                "particle_count": len(initial),
+                "initial_metrics": initial_metrics,
+                "final_metrics": initial_metrics,
+                "environment": {
+                    "controller_executable": sys.executable,
+                    "pybullet_distribution": None,
+                    "pybullet_api_version": None,
+                },
+            }
             timings["pybullet"] = perf_counter() - phase_started
-            simulation_report = simulation.report
-            trace.extend(
+            trace.append(
                 {
-                    "phase": "pybullet",
-                    **dict(json_safe(row)),
+                    "phase": "pybullet_skipped",
+                    "step": 0,
+                    "reason": simulation_report["reason"],
+                    **initial_metrics,
                 }
-                for row in simulation.trace
             )
 
             phase = "sqp_exact"
             phase_started = perf_counter()
             finish = finish_sqp_exact(
-                simulation.particles,
+                simulation_particles,
                 lower,
                 upper,
                 tolerance=placement.tolerance,
@@ -718,14 +825,14 @@ class PyBulletSqpExactBackend:
                     ],
                     "versions": {
                         "controller_python": platform.python_version(),
-                        "controller_executable": simulation.report.get(
+                        "controller_executable": simulation_report.get(
                             "environment", {}
                         ).get("controller_executable"),
                         "numpy": np.__version__,
-                        "pybullet_distribution": simulation.report.get(
+                        "pybullet_distribution": simulation_report.get(
                             "environment", {}
                         ).get("pybullet_distribution"),
-                        "pybullet_api_version": simulation.report.get(
+                        "pybullet_api_version": simulation_report.get(
                             "environment", {}
                         ).get("pybullet_api_version"),
                         "osqp": _solver_versions(finish.report),
@@ -769,6 +876,19 @@ class PyBulletSqpExactBackend:
             raise
         except Exception as error:
             timings["total"] = perf_counter() - started
+            capacity_failure: Mapping[str, Any] | None = None
+            if isinstance(error, _CertifiedInitializerFailure):
+                capacity_failure = error.capacity_report
+                initialization = {
+                    "strategy": "deterministic_global_layers_maxrect",
+                    "placement_seed": int(seed),
+                    "requested_max_restarts": int(placement.max_restarts),
+                    "executed_restart_count": 1,
+                    "slot_capacity_gate": dict(capacity_failure),
+                    "sat_separated_growth": None,
+                    "initial_metrics": None,
+                    "initial_state_exactly_separated": False,
+                }
             report = common_report(False)
             report.update(
                 {
@@ -781,6 +901,8 @@ class PyBulletSqpExactBackend:
                     },
                 }
             )
+            if capacity_failure is not None:
+                report["initializer_capacity_failure"] = dict(capacity_failure)
             raise PlacementError(
                 f"pybullet_sqp_exact failed during {phase}: {error}", report
             ) from error

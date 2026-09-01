@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import asdict, is_dataclass
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from .shape_generation import (
+    measure_aspect_ratio,
     minimum_parallel_separation_degrees,
     radial_symmetry_break_index,
     shape_irregularity_index,
@@ -112,12 +114,206 @@ def _simple_convex_polygon(vertices: Sequence[Sequence[float]], tolerance: float
 
 
 def _closed_polyhedron(facets: Sequence[Sequence[int]]) -> bool:
-    incidence: dict[tuple[int, int], int] = {}
+    incidence: dict[tuple[int, int], list[int]] = {}
     for face in facets:
         for index, first in enumerate(face):
-            edge = tuple(sorted((first, face[(index + 1) % len(face)])))
-            incidence[edge] = incidence.get(edge, 0) + 1
-    return bool(incidence) and all(count == 2 for count in incidence.values())
+            second = face[(index + 1) % len(face)]
+            edge = tuple(sorted((first, second)))
+            incidence.setdefault(edge, []).append(1 if first < second else -1)
+    return bool(incidence) and all(
+        len(directions) == 2 and sum(directions) == 0
+        for directions in incidence.values()
+    )
+
+
+def shape_fingerprint(
+    vertices: Sequence[Sequence[float]],
+    facets: Sequence[Sequence[int]] = (),
+    *,
+    quantization_digits: int = 10,
+) -> str:
+    """Huella geométrica invariante ante traslación, rotación y escala uniforme.
+
+    La huella combina todas las distancias entre vértices, aristas, áreas de
+    cara y la valencia de cada cara. La cuantización absorbe únicamente el ruido
+    de punto flotante producido por transformaciones rígidas; no convierte
+    geometrías visualmente distintas en una misma plantilla.
+    """
+
+    points = np.asarray(vertices, dtype=float)
+    if (
+        points.ndim != 2
+        or points.shape[1] not in (2, 3)
+        or len(points) < points.shape[1] + 1
+        or not np.all(np.isfinite(points))
+    ):
+        raise ValueError("shape fingerprint requires finite full-dimensional vertices")
+    if (
+        isinstance(quantization_digits, bool)
+        or not isinstance(quantization_digits, int)
+        or not 6 <= quantization_digits <= 14
+    ):
+        raise ValueError("quantization_digits must be an integer in [6, 14]")
+    centered = points - np.mean(points, axis=0)
+    pairwise = np.linalg.norm(
+        centered[:, None, :] - centered[None, :, :], axis=2
+    )[np.triu_indices(len(points), 1)]
+    scale = float(np.sqrt(np.mean(np.square(pairwise))))
+    if not math.isfinite(scale) or scale <= np.finfo(float).eps:
+        raise ValueError("shape fingerprint is undefined for a degenerate shape")
+
+    if points.shape[1] == 2:
+        edges = tuple((index, (index + 1) % len(points)) for index in range(len(points)))
+        face_sizes = [len(points)]
+        face_areas = [abs(polygon_signed_area(points))]
+    else:
+        normalized_facets = tuple(tuple(int(index) for index in face) for face in facets)
+        if not normalized_facets:
+            raise ValueError("3-D shape fingerprint requires facets")
+        edges = tuple(
+            sorted(
+                {
+                    tuple(sorted((first, face[(index + 1) % len(face)])))
+                    for face in normalized_facets
+                    for index, first in enumerate(face)
+                }
+            )
+        )
+        face_sizes = sorted(len(face) for face in normalized_facets)
+        face_areas = []
+        for face in normalized_facets:
+            face_points = points[np.asarray(face, dtype=int)]
+            area = 0.0
+            for index in range(1, len(face_points) - 1):
+                area += 0.5 * float(
+                    np.linalg.norm(
+                        np.cross(
+                            face_points[index] - face_points[0],
+                            face_points[index + 1] - face_points[0],
+                        )
+                    )
+                )
+            face_areas.append(area)
+
+    factor = 10**quantization_digits
+
+    def quantized(values: Sequence[float], denominator: float) -> list[int]:
+        normalized = np.sort(np.asarray(values, dtype=float) / denominator)
+        if not np.all(np.isfinite(normalized)):
+            raise ValueError("shape fingerprint contains a non-finite feature")
+        return [int(value) for value in np.rint(normalized * factor)]
+
+    edge_lengths = [float(np.linalg.norm(points[first] - points[second])) for first, second in edges]
+    payload = {
+        "dimension": int(points.shape[1]),
+        "vertex_count": len(points),
+        "face_vertex_counts": face_sizes,
+        "pair_distances": quantized(pairwise, scale),
+        "edge_lengths": quantized(edge_lengths, scale),
+        "face_areas": quantized(face_areas, scale * scale),
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True
+    ).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def validate_shape_diversity(
+    particles: Sequence[object],
+    *,
+    minimum_unique_fraction: float = 0.99,
+    maximum_fingerprint_multiplicity: int = 2,
+    require_face_count_diversity: bool = True,
+    require_irregularity_diversity: bool = True,
+) -> dict[str, Any]:
+    """Comprueba que una población no reutiliza una plantilla geométrica."""
+
+    if (
+        not math.isfinite(minimum_unique_fraction)
+        or not 0.0 <= minimum_unique_fraction <= 1.0
+    ):
+        raise ValueError("minimum_unique_fraction must be in [0, 1]")
+    if (
+        isinstance(maximum_fingerprint_multiplicity, bool)
+        or not isinstance(maximum_fingerprint_multiplicity, int)
+        or maximum_fingerprint_multiplicity < 1
+    ):
+        raise ValueError("maximum_fingerprint_multiplicity must be positive")
+    if not isinstance(require_face_count_diversity, bool) or not isinstance(
+        require_irregularity_diversity, bool
+    ):
+        raise ValueError("diversity requirements must be boolean")
+
+    fingerprints: list[str] = []
+    face_counts: list[int] = []
+    irregularities: list[float] = []
+    for particle in particles:
+        vertices = _vertices(particle)
+        facets = _facets(particle)
+        fingerprints.append(shape_fingerprint(vertices, facets))
+        face_counts.append(len(vertices) if len(vertices[0]) == 2 else len(facets))
+        irregularities.append(
+            shape_irregularity_index(np.asarray(vertices, dtype=float), facets)
+        )
+
+    counts: dict[str, int] = {}
+    for fingerprint in fingerprints:
+        counts[fingerprint] = counts.get(fingerprint, 0) + 1
+    particle_count = len(fingerprints)
+    unique_count = len(counts)
+    unique_fraction = unique_count / particle_count if particle_count else 1.0
+    maximum_multiplicity = max(counts.values(), default=0)
+    distinct_face_counts = sorted(set(face_counts))
+    distinct_irregularity_count = len(
+        {round(value, 12) for value in irregularities}
+    )
+    population_diversity_applicable = particle_count >= 2
+    problems: list[str] = []
+    if unique_fraction + 1.0e-15 < minimum_unique_fraction:
+        problems.append(
+            f"fracción de huellas únicas {unique_fraction:.8g} < {minimum_unique_fraction:.8g}"
+        )
+    if maximum_multiplicity > maximum_fingerprint_multiplicity:
+        problems.append(
+            "una plantilla aparece "
+            f"{maximum_multiplicity} veces > {maximum_fingerprint_multiplicity}"
+        )
+    if (
+        require_face_count_diversity
+        and population_diversity_applicable
+        and len(distinct_face_counts) < 2
+    ):
+        problems.append("la población reutiliza un único conteo de caras/lados")
+    if (
+        require_irregularity_diversity
+        and population_diversity_applicable
+        and distinct_irregularity_count < 2
+    ):
+        problems.append("la irregularidad es constante en toda la población")
+
+    repeated = sorted(
+        (
+            {"fingerprint_sha256": fingerprint, "multiplicity": multiplicity}
+            for fingerprint, multiplicity in counts.items()
+            if multiplicity > 1
+        ),
+        key=lambda item: (-item["multiplicity"], item["fingerprint_sha256"]),
+    )
+    return {
+        "valid": not problems,
+        "particle_count": particle_count,
+        "unique_fingerprint_count": unique_count,
+        "unique_fingerprint_fraction": unique_fraction,
+        "required_minimum_unique_fraction": minimum_unique_fraction,
+        "maximum_fingerprint_multiplicity": maximum_multiplicity,
+        "allowed_maximum_fingerprint_multiplicity": maximum_fingerprint_multiplicity,
+        "distinct_face_counts": distinct_face_counts,
+        "face_count_diversity_required": require_face_count_diversity,
+        "distinct_irregularity_count": distinct_irregularity_count,
+        "irregularity_diversity_required": require_irregularity_diversity,
+        "repeated_fingerprints": repeated,
+        "problems": problems,
+    }
 
 
 def _aabb_candidate_pairs(
@@ -161,6 +357,10 @@ def validate_geometry(
     minimum_irregularity: float = 0.0,
     minimum_parallel_angle_degrees: float = 0.0,
     minimum_radial_separation_ratio: float = 0.0,
+    minimum_unique_shape_fraction: float | None = None,
+    maximum_shape_fingerprint_multiplicity: int | None = None,
+    require_face_count_diversity: bool = False,
+    require_irregularity_diversity: bool = False,
 ) -> dict[str, Any]:
     """Valida medidas, formas, contención, solape y clases de aspecto."""
 
@@ -287,7 +487,11 @@ def validate_geometry(
                     continue
                 normal = area_vector / norm
                 face_center = np.mean(points, axis=0)
-                if float(np.dot(normal, face_center - center)) < 0.0:
+                outward_projection = float(np.dot(normal, face_center - center))
+                if outward_projection <= overlap_tolerance * max(1.0, norm):
+                    problems.append(
+                        f"particle {particle_id}: cara {face_number} no está orientada hacia afuera"
+                    )
                     normal = -normal
                 anchor = points[0]
                 distances = (np.asarray(vertices, dtype=float) - anchor) @ normal
@@ -313,7 +517,22 @@ def validate_geometry(
             problems.append(
                 f"particle {particle_id}: medida {measure:.17g} != objetivo {target:.17g}"
             )
-        aspect = float(_value(particle, "aspect_ratio", 1.0))
+        declared_aspect = float(_value(particle, "aspect_ratio", float("nan")))
+        try:
+            aspect = measure_aspect_ratio(np.asarray(vertices, dtype=float))
+        except ValueError as exc:
+            problems.append(f"particle {particle_id}: L/D geométrico inválido ({exc})")
+            aspect = float("inf")
+        if not math.isfinite(declared_aspect) or not math.isclose(
+            declared_aspect,
+            aspect,
+            rel_tol=max(measure_tolerance, 2.0e-12),
+            abs_tol=max(measure_tolerance, 2.0e-12),
+        ):
+            problems.append(
+                f"particle {particle_id}: L/D declarado {declared_aspect:.8g} "
+                f"difiere del geométrico {aspect:.8g}"
+            )
         aspect_ratios.append(aspect)
         elongated = bool(_value(particle, "elongated", False))
         if elongated and not aspect > 3.0:
@@ -345,23 +564,36 @@ def validate_geometry(
                 )
         measures.append(measure)
 
-    # Importa de forma diferida para mantener disponibles los diagnósticos aunque
-    # las dependencias de colocación estén malformadas.
-    try:
-        from .placement import sat_overlap
+    # SAT es parte obligatoria del certificado. Un fallo interno debe propagarse
+    # y cerrar la puerta en lugar de convertir una población no auditada en válida.
+    from .placement import sat_overlap
 
-        for first, second, first_index, second_index in _aabb_candidate_pairs(
-            particles, overlap_tolerance
-        ):
-            if sat_overlap(first, second, tolerance=overlap_tolerance):
-                problems.append(
-                    f"particles {_value(first, 'particle_id', first_index + 1)} y "
-                    f"{_value(second, 'particle_id', second_index + 1)} se solapan"
-                )
-    except (ImportError, TypeError):
-        # La colocación también comprueba solapes. Una API opcional ausente se
-        # registra explícitamente sin hacer fallar validadores no relacionados.
-        pass
+    for first, second, first_index, second_index in _aabb_candidate_pairs(
+        particles, overlap_tolerance
+    ):
+        if sat_overlap(first, second, tolerance=overlap_tolerance):
+            problems.append(
+                f"particles {_value(first, 'particle_id', first_index + 1)} y "
+                f"{_value(second, 'particle_id', second_index + 1)} se solapan"
+            )
+
+    diversity = validate_shape_diversity(
+        particles,
+        minimum_unique_fraction=(
+            0.0
+            if minimum_unique_shape_fraction is None
+            else minimum_unique_shape_fraction
+        ),
+        maximum_fingerprint_multiplicity=(
+            max(1, len(particles))
+            if maximum_shape_fingerprint_multiplicity is None
+            else maximum_shape_fingerprint_multiplicity
+        ),
+        require_face_count_diversity=require_face_count_diversity,
+        require_irregularity_diversity=require_irregularity_diversity,
+    )
+    if diversity["valid"] is not True:
+        problems.extend(f"diversidad: {problem}" for problem in diversity["problems"])
 
     total_measure = math.fsum(measures)
     fraction = total_measure / domain_measure
@@ -412,6 +644,7 @@ def validate_geometry(
         "required_minimum_radial_separation_ratio": (
             minimum_radial_separation_ratio
         ),
+        "shape_diversity": diversity,
         "minimum_edge_length": min(minimum_edges, default=None),
         "minimum_face_area": min(minimum_face_areas, default=None),
         "minimum_face_equivalent_diameter": (

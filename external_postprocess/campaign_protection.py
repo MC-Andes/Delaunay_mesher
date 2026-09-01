@@ -22,7 +22,10 @@ SUMMARY_NAME = "campaign_summary.csv"
 OFFICIAL_CAMPAIGN_RELATIVE = Path("output/external_campaign_3d_w100")
 PROTECTED_CAMPAIGN_RELATIVES = (
     OFFICIAL_CAMPAIGN_RELATIVE,
+    Path("output/external_campaign_3d_w100_randomized_v2"),
     Path("output/external_campaign_irregular_3d_w100"),
+    Path("output/external_campaign_3d_w100_randomized_v3_irregular"),
+    Path("output/external_campaign_2d_randomized_v3_irregular"),
 )
 
 

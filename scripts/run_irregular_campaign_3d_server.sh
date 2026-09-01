@@ -5,11 +5,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 PYTHON_BIN="${CAMPAIGN_PYTHON:-$PROJECT_DIR/.venv/bin/python}"
 CONFIG_PATH="$PROJECT_DIR/examples/external_campaign_irregular_3d_w100_pybullet_sqp_exact.json"
-OUTPUT_DIR="$PROJECT_DIR/output/external_campaign_irregular_3d_w100"
+OUTPUT_DIR="$PROJECT_DIR/output/external_campaign_3d_w100_randomized_v3_irregular"
 AUTHORIZATION_PATH="$PROJECT_DIR/output/packing_research/irregular/gate_e/gate_e_authorization.json"
 RUNTIME_DIR="$PROJECT_DIR/.campaign_runtime_irregular_3d"
 PID_FILE="$RUNTIME_DIR/external_campaign_irregular_3d.pid"
 LOG_FILE="$RUNTIME_DIR/external_campaign_irregular_3d.log"
+CAMPAIGN_SERVER_IP="100.94.81.39"
 
 validate_runtime_paths() {
   case "$RUNTIME_DIR" in
@@ -69,6 +70,22 @@ campaign_is_running() {
   [[ -f "$PID_FILE" ]] && kill -0 "$(<"$PID_FILE")" 2>/dev/null
 }
 
+require_campaign_server() {
+  local host_ips
+  local host_ip
+  if ! host_ips="$(hostname -I 2>/dev/null)"; then
+    echo "Campaña irregular 3D rechazada: no se pudo verificar la IP del servidor" >&2
+    exit 2
+  fi
+  for host_ip in $host_ips; do
+    if [[ "$host_ip" == "$CAMPAIGN_SERVER_IP" ]]; then
+      return 0
+    fi
+  done
+  echo "Campaña irregular 3D rechazada: este host no es $CAMPAIGN_SERVER_IP" >&2
+  exit 2
+}
+
 validate_campaign_authorization() {
   if [[ ! -x "$PYTHON_BIN" ]]; then
     echo "No existe el intérprete $PYTHON_BIN" >&2
@@ -97,6 +114,7 @@ PY
 
 run_campaign() {
   validate_campaign_authorization
+  require_campaign_server
   prepare_runtime_directory
   mkdir -p "$OUTPUT_DIR"
   cd "$PROJECT_DIR"
@@ -106,12 +124,12 @@ run_campaign() {
     --config "$CONFIG_PATH" \
     --outdir "$OUTPUT_DIR" \
     --authorization "$AUTHORIZATION_PATH" \
-    --resume \
-    --continue-on-error
+    --resume
 }
 
 start_campaign() {
   validate_campaign_authorization
+  require_campaign_server
   prepare_runtime_directory
   if campaign_is_running; then
     echo "La campaña irregular ya está activa con PID $(<"$PID_FILE")."

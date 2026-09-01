@@ -206,6 +206,7 @@
     "minimum_radial_separation_ratio": 0.002
   },
   "placement": {
+    "backend": "irregular_slot_2d",
     "max_attempts_per_particle": 2000,
     "max_restarts": 20,
     "clearance": 0,

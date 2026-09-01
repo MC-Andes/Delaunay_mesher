@@ -14,11 +14,16 @@ from external_postprocess.packing import (
     get_backend,
 )
 from external_postprocess.packing import pybullet_sqp_exact as backend_module
-from external_postprocess.packing.pybullet_reference import PyBulletPopulationResult
-from external_postprocess.packing.scale_relaxation import relax_uniform_scale
 from external_postprocess.packing.sqp_exact_finish import SqpExactFinishResult
 from external_postprocess.cli import _validate_pybullet_sqp_exact_report
-from external_postprocess.placement import PlacementError, PlacementSettings
+from external_postprocess.placement import (
+    PlacementError,
+    PlacementSettings,
+)
+from external_postprocess.packing.irregular_slot_packing import (
+    IrregularSlotPackingError,
+    IrregularSlotPackingResult,
+)
 from external_postprocess.shape_generation import (
     ConvexParticle,
     polyhedron_volume,
@@ -69,24 +74,14 @@ def _settings(**updates):
 def _fake_kernels(monkeypatch, *, finish_success: bool = True):
     calls = []
 
-    def fake_simulation(population, bounds, settings, **kwargs):
-        calls.append(("simulate_population", tuple(population), bounds, settings, kwargs))
-        return PyBulletPopulationResult(
-            tuple(population),
-            {
-                "success": False,
-                "environment": {
-                    "controller_executable": "/controller/python",
-                    "pybullet_distribution": "test",
-                    "pybullet_api_version": 1,
-                },
-                "final_metrics": {"contact_count": 1},
-            },
-            ({"step": 1, "contact_count": 1},),
-        )
-
     def fake_finish(population, lower, upper, **kwargs):
         calls.append(("finish_sqp_exact", tuple(population), lower, upper, kwargs))
+        zero_metrics = {
+            "contact_count": 0,
+            "wall_contact_count": 0,
+            "sum_delta_squared": 0.0,
+            "maximum_penetration": 0.0,
+        }
         return SqpExactFinishResult(
             particles=tuple(population),
             success=finish_success,
@@ -97,23 +92,24 @@ def _fake_kernels(monkeypatch, *, finish_success: bool = True):
                 "final_uniform_scale": 1.0,
                 "full_scale_solver_attempted": True,
                 "full_scale_solver_succeeded": finish_success,
-                "sqp_worker_executed": True,
+                "sqp_worker_executed": False,
                 "terminal_scale_policy": kwargs["terminal_scale_policy"],
                 "sqp": {
-                    "solver_reports": [
-                        {
-                            "solver_version": "test-osqp",
-                            "worker_python": "3.12.3",
-                            "worker_executable": "/isolated/sqp/python",
-                            "numpy": "2.0.2",
-                        }
-                    ]
+                    "success": finish_success,
+                    "reason": "already_separated",
+                    "iterations": 0,
+                    "initial_metrics": zero_metrics,
+                    "final_metrics": zero_metrics,
+                    "solver_reports": [],
                 },
+                "exact_handoff": None,
+                "post_exact_sqp": None,
+                "final_exact": None,
+                "continuation_stages": [],
             },
             trace=({"phase": "sqp_finish", "step": 0},),
         )
 
-    monkeypatch.setattr(backend_module, "simulate_population", fake_simulation)
     monkeypatch.setattr(backend_module, "finish_sqp_exact", fake_finish)
     return calls
 
@@ -188,14 +184,25 @@ def test_backend_runs_only_the_two_validated_kernels_and_reports_exact_acceptanc
         PlacementSettings(max_restarts=2, tolerance=1.0e-9),
     )
     assert [call[0] for call in calls] == [
-        "simulate_population",
         "finish_sqp_exact",
     ]
-    assert calls[1][4]["terminal_scale_policy"] == "full_scale_first"
+    assert calls[0][4]["terminal_scale_policy"] == "full_scale_first"
     assert result.report["success"] is True
-    assert result.report["algorithm_version"] == "pybullet_sqp_exact/2"
+    assert result.report["algorithm_version"] == "pybullet_sqp_exact/4"
     assert result.report["production_backend_registered"] is True
-    assert result.report["initialization"]["restart_index"] == 0
+    assert result.report["initialization"]["strategy"] == (
+        "deterministic_global_layers_maxrect"
+    )
+    assert result.report["pipeline"]["initializer"] == (
+        "certified_zero_contact_global_layers_maxrect"
+    )
+    assert result.report["initialization"]["initial_state_exactly_separated"] is True
+    assert result.report["initialization"]["initial_metrics"] == {
+        "contact_count": 0,
+        "wall_contact_count": 0,
+        "sum_delta_squared": 0.0,
+        "maximum_penetration": 0.0,
+    }
     assert result.report["initialization"]["executed_restart_count"] == 1
     assert result.report["initialization"]["requested_max_restarts"] == 2
     assert result.report["metrics"] == {
@@ -211,22 +218,26 @@ def test_backend_runs_only_the_two_validated_kernels_and_reports_exact_acceptanc
     assert result.report["full_scale_solver_attempted"] is True
     assert result.report["full_scale_solver_succeeded"] is True
     assert result.report["terminal_scale_policy"] == "full_scale_first"
+    assert result.report["pybullet_worker_executed"] is False
+    assert result.report["pybullet"]["skipped"] is True
     assert result.report["contact_count"] == 0
     assert result.report["wall_contact_count"] == 0
     assert result.report["sum_delta_squared"] == 0.0
     assert result.report["maximum_penetration"] == 0.0
-    assert result.report["versions"]["osqp"] == ["test-osqp"]
-    assert result.report["versions"]["controller_executable"] == "/controller/python"
-    assert result.report["versions"]["sqp_worker_python"] == "3.12.3"
-    assert result.report["versions"]["sqp_worker_executable"] == "/isolated/sqp/python"
-    assert result.report["versions"]["sqp_numpy"] == "2.0.2"
+    assert result.report["versions"]["osqp"] == []
+    assert isinstance(result.report["versions"]["controller_executable"], str)
+    assert result.report["versions"]["pybullet_distribution"] is None
+    assert result.report["versions"]["pybullet_api_version"] is None
+    assert result.report["versions"]["sqp_worker_python"] is None
+    assert result.report["versions"]["sqp_worker_executable"] is None
+    assert result.report["versions"]["sqp_numpy"] is None
     assert result.report["paths"]["pybullet_python"].endswith(
         "/isolated/pybullet/python"
     )
     assert result.report["timings"]["total"] >= 0.0
     assert [row["phase"] for row in result.report["trace"]] == [
-        "blue_noise_restart_zero",
-        "pybullet",
+        "certified_zero_contact_initialization",
+        "pybullet_skipped",
         "sqp_finish",
         "production_acceptance",
     ]
@@ -235,13 +246,8 @@ def test_backend_runs_only_the_two_validated_kernels_and_reports_exact_acceptanc
 def test_restart_zero_orientation_is_deterministic(monkeypatch) -> None:
     captured = []
 
-    def fake_simulation(population, *args, **kwargs):
-        captured.append(tuple(population))
-        return PyBulletPopulationResult(
-            tuple(population), {"success": True, "environment": {}}, ()
-        )
-
     def fake_finish(population, *args, **kwargs):
+        captured.append(tuple(population))
         return SqpExactFinishResult(
             tuple(population),
             True,
@@ -259,7 +265,6 @@ def test_restart_zero_orientation_is_deterministic(monkeypatch) -> None:
             (),
         )
 
-    monkeypatch.setattr(backend_module, "simulate_population", fake_simulation)
     monkeypatch.setattr(backend_module, "finish_sqp_exact", fake_finish)
     backend = PyBulletSqpExactBackend(**_settings())
     for _ in range(2):
@@ -275,52 +280,116 @@ def test_restart_zero_orientation_is_deterministic(monkeypatch) -> None:
     )
 
 
-def test_relaxed_success_exposes_complete_scale_evidence_at_top_level(
+def test_backend_reports_the_concentrated_guillotine_route_truthfully(
     monkeypatch,
 ) -> None:
-    def fake_simulation(population, *args, **kwargs):
-        return PyBulletPopulationResult(
-            tuple(population), {"success": True, "environment": {}}, ()
-        )
+    original_pack = backend_module.pack_irregular_slots
 
-    def fake_finish(population, lower, upper, **kwargs):
-        relaxed = relax_uniform_scale(
-            population,
-            lower,
-            upper,
-            tolerance=kwargs["tolerance"],
-            clearance=kwargs["clearance"],
-        )
-        assert relaxed.success
-        return SqpExactFinishResult(
-            relaxed.particles,
-            True,
-            0.999,
+    def concentrated_route(*args, **kwargs):
+        packed = original_pack(*args, **kwargs)
+        report = dict(packed.report)
+        report.update(
             {
-                "final_uniform_scale": 0.999,
-                "full_scale_solver_attempted": False,
-                "full_scale_solver_succeeded": False,
-                "sqp_worker_executed": False,
-                "terminal_scale_policy": "prefer_relaxed_0.999",
-                "uniform_scale_relaxation": relaxed.report,
-                "uniform_scale_relaxation_attempts": [
-                    {
-                        "attempt_order": "before_full_scale_sqp",
-                        "accepted": True,
-                        "evidence": relaxed.report,
-                    }
-                ],
-                "sqp": None,
-                "exact_handoff": None,
-                "post_exact_sqp": None,
-                "final_exact": None,
-                "continuation_stages": [],
-            },
-            (),
+                "strategy": "deterministic_concentrated_guillotine",
+                "guillotine_capacity_gate": True,
+                "minimum_useful_free_span": 5.0,
+                "split_policy": (
+                    "minimum_dead_volume_then_maximum_volume_concentration"
+                ),
+                "global_layers_maxrect_attempt": {
+                    "valid": False,
+                    "reason": "global_layers_maxrect_exhausted",
+                },
+            }
+        )
+        return IrregularSlotPackingResult(packed.placements, report)
+
+    monkeypatch.setattr(backend_module, "pack_irregular_slots", concentrated_route)
+    _fake_kernels(monkeypatch)
+
+    result = PyBulletSqpExactBackend(**_settings()).solve(
+        (_particle(),),
+        (20.0, 20.0, 20.0),
+        77,
+        PlacementSettings(max_restarts=0, tolerance=1.0e-9),
+    )
+
+    assert result.report["initialization"]["strategy"] == (
+        "deterministic_concentrated_guillotine"
+    )
+    assert result.report["pipeline"]["initializer"] == (
+        "certified_zero_contact_concentrated_guillotine"
+    )
+    assert result.report["initialization"]["initial_metrics"] == {
+        "contact_count": 0,
+        "wall_contact_count": 0,
+        "sum_delta_squared": 0.0,
+        "maximum_penetration": 0.0,
+    }
+    assert result.report["identity_and_shape"]["uniform_scale"] == 1.0
+    _validate_pybullet_sqp_exact_report(result.report)
+
+
+@pytest.mark.parametrize("as_mapping", [False, True])
+def test_backend_places_inside_offset_box_bounds(as_mapping: bool) -> None:
+    lower = np.asarray((-8.0, 5.0, 13.0))
+    upper = np.asarray((8.0, 21.0, 29.0))
+    box = (
+        {"lower": lower, "upper": upper}
+        if as_mapping
+        else (lower, upper)
+    )
+
+    result = PyBulletSqpExactBackend(**_settings()).solve(
+        (_particle(),),
+        box,
+        191,
+        PlacementSettings(max_restarts=0, tolerance=1.0e-9),
+    )
+
+    vertices = result.particles[0].vertices
+    assert np.all(np.min(vertices, axis=0) >= lower)
+    assert np.all(np.max(vertices, axis=0) <= upper)
+    assert result.report["box_lower"] == pytest.approx(lower)
+    assert result.report["box_upper"] == pytest.approx(upper)
+
+
+def test_backend_fails_fast_without_sat_growth_when_certified_slots_do_not_fit(
+    monkeypatch,
+) -> None:
+    source = _particle()
+
+    def reject_slots(*args, **kwargs):
+        raise IrregularSlotPackingError(
+            "capacity",
+            report={"valid": False, "reason": "slot_volume_exceeds_container"},
         )
 
-    monkeypatch.setattr(backend_module, "simulate_population", fake_simulation)
-    monkeypatch.setattr(backend_module, "finish_sqp_exact", fake_finish)
+    monkeypatch.setattr(backend_module, "pack_irregular_slots", reject_slots)
+
+    with pytest.raises(PlacementError, match="failed fast") as caught:
+        PyBulletSqpExactBackend(**_settings()).solve(
+            (source,),
+            (20.0, 20.0, 20.0),
+            918,
+            PlacementSettings(max_restarts=2, tolerance=1.0e-9),
+        )
+
+    assert caught.value.report["failed_phase"] == "initialization"
+    assert caught.value.report["error"]["message"].endswith(": capacity")
+    assert caught.value.report["initializer_capacity_failure"] == {
+        "valid": False,
+        "reason": "slot_volume_exceeds_container",
+    }
+    initialization = caught.value.report["initialization"]
+    assert initialization["strategy"] == "deterministic_global_layers_maxrect"
+    assert initialization["initial_state_exactly_separated"] is False
+    assert initialization["slot_capacity_gate"] == (
+        caught.value.report["initializer_capacity_failure"]
+    )
+
+
+def test_preferred_relaxed_policy_preserves_a_certified_full_scale_state() -> None:
     result = PyBulletSqpExactBackend(
         **_settings(terminal_scale_policy="prefer_relaxed_0.999")
     ).solve(
@@ -329,45 +398,21 @@ def test_relaxed_success_exposes_complete_scale_evidence_at_top_level(
         29,
         PlacementSettings(max_restarts=0),
     )
-    assert result.report["final_uniform_scale"] == 0.999
-    assert result.report["full_scale_solver_attempted"] is False
-    assert result.report["full_scale_solver_succeeded"] is False
+    assert result.report["final_uniform_scale"] == 1.0
+    assert result.report["full_scale_solver_attempted"] is True
+    assert result.report["full_scale_solver_succeeded"] is True
     assert result.report["terminal_scale_policy"] == "prefer_relaxed_0.999"
-    assert result.report["uniform_scale_relaxation"]["success"] is True
-    assert result.report["uniform_scale_relaxation"]["final_metrics"] == {
-        "contact_count": 0,
-        "wall_contact_count": 0,
-        "sum_delta_squared": 0.0,
-        "maximum_penetration": 0.0,
-    }
-    assert result.report["identity_and_shape"]["uniform_scale"] == 0.999
+    assert result.report["uniform_scale_relaxation"] is None
+    assert result.report["identity_and_shape"]["uniform_scale"] == 1.0
+    assert result.report["pybullet_worker_executed"] is False
+    assert result.report["sqp_worker_executed"] is False
     assert result.report["versions"]["sqp_worker_python"] is None
     assert result.report["versions"]["sqp_worker_executable"] is None
     assert result.report["versions"]["sqp_numpy"] is None
 
 
-def test_full_scale_already_separated_does_not_forge_sqp_worker_execution(
-    monkeypatch,
-) -> None:
-    """PyBullet puede entregar cero contactos sin que se invoque el worker QP."""
-
-    def separated_simulation(population, *args, **kwargs):
-        return PyBulletPopulationResult(
-            tuple(population),
-            {
-                "success": True,
-                "environment": {
-                    "controller_executable": "/controller/python",
-                    "pybullet_distribution": "test",
-                    "pybullet_api_version": 1,
-                },
-            },
-            (),
-        )
-
-    monkeypatch.setattr(
-        backend_module, "simulate_population", separated_simulation
-    )
+def test_full_scale_already_separated_does_not_forge_worker_execution() -> None:
+    """La inicialización cero no debe fingir la ejecución de ningún worker."""
     result = PyBulletSqpExactBackend(**_settings()).solve(
         (_particle(),),
         (20.0, 20.0, 20.0),
@@ -382,6 +427,11 @@ def test_full_scale_already_separated_does_not_forge_sqp_worker_execution(
     assert result.report["versions"]["osqp"] == []
     assert result.report["versions"]["sqp_worker_python"] is None
     _validate_pybullet_sqp_exact_report(result.report)
+
+    forged_pybullet = deepcopy(result.report)
+    forged_pybullet["versions"]["pybullet_distribution"] = "fabricated"
+    with pytest.raises(ValidationError, match="finge versiones.*PyBullet"):
+        _validate_pybullet_sqp_exact_report(forged_pybullet)
 
     dishonest = deepcopy(result.report)
     dishonest["sqp_exact"]["sqp"]["initial_metrics"][

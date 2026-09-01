@@ -140,13 +140,15 @@ cuartiles de tamaño y octantes, ocupación y variación volumétrica de la mall
 ## Motor 3D PyBullet + SQP + SAT exacto
 
 `examples/external_campaign_3d_w100_pybullet_sqp_exact.json` configura el motor
-productivo alternativo. PyBullet efectúa una relajación rígida, SQP pule la red
-de contactos y SAT exacto decide la aceptación. Las dependencias opcionales se
-ejecutan en intérpretes aislados indicados en `placement.pybullet_sqp_exact.workers`.
-La política predeterminada sigue siendo `terminal_scale_policy=full_scale_first`:
-agota SQP/exacto a escala `1.0` antes de considerar la única relajación aprobada
-`0.999`. El backend registra este contrato observable como
-`pybullet_sqp_exact/2`.
+productivo alternativo. Antes de cualquier dinámica, la estrategia
+`deterministic_global_layers_maxrect` construye capas disjuntas en Y y coloca
+las AABB orientadas en rectángulos libres máximos X-Z. La separación queda
+garantizada por construcción y las cuatro métricas deben ser exactamente nulas.
+Ese certificado se conserva: PyBullet y el worker QP se omiten, el terminador
+registra `already_separated` y SAT independiente decide la aceptación. Las rutas
+aisladas siguen configuradas y sondeadas para ligar el entorno, pero una etapa
+omitida conserva versiones ejecutadas en `null`. El backend registra este
+contrato observable como `pybullet_sqp_exact/4`.
 
 Este motor trabaja con cierre seguro: una campaña completa o reanudada exige
 una autorización válida de puerta E y métricas finales de contacto exactamente
@@ -177,11 +179,12 @@ Las configuraciones nuevas no sobrescriben las campañas históricas:
 - `examples/external_campaign_irregular_3d_w100.json`;
 - `examples/external_campaign_irregular_3d_w100_pybullet_sqp_exact.json`.
 
-Las dos dimensiones comparten exactamente semilla maestra, materiales,
+Las dos dimensiones comparten semilla maestra, materiales,
 granulometrías G1–G4, objetivos CA1–CA4, escenarios, réplicas, relación de
-aspecto y contrato geométrico. Cada una expande 72 casos. La única diferencia
-física del dominio es `Lz=100 mm` en 3D; el backend de colocación puede cambiar
-según la dimensión.
+aspecto y umbrales geométricos. Cada una expande 72 casos: el entregable
+emparejado contiene 144 ejecuciones. La única diferencia física del dominio es
+`Lz=100 mm` en 3D; cada dimensión usa una estrategia de forma y colocación
+registrada explícitamente.
 
 El contrato irregular exige 5–10 lados/caras, `radial_jitter=0.28`, índice de
 irregularidad mínimo `0.12`, separación mínima `4°` y ruptura radial de simetría
@@ -207,39 +210,62 @@ python -m external_postprocess.cli generate-campaign \
   --case CA2_A2_G1_R01 --no-previews
 ```
 
-El canario 3D exacto solo se admite en una ruta nueva con el patrón sellado:
+Cada dimensión comienza por 1.000 formas y un montaje de 50 granos, y después
+ejecuta seis casos independientes (fácil, intermedio, denso, extremo y dos
+controles de cobertura). Las ejecuciones pesadas están bloqueadas salvo que se
+habiliten explícitamente en `solarlivinglabx`. El acceso SSH conservado es
+`100.94.81.38`, mientras que la identidad Tailscale verificada por el propio
+servidor es `100.94.81.39`; los lanzadores sellan esta última:
 
 ```bash
-python -m external_postprocess.cli generate-campaign \
-  --config examples/external_campaign_irregular_3d_w100_pybullet_sqp_exact.json \
-  --outdir output/packing_research/irregular/gate_a/authorization_canaries/CA2_A2_G1_R01_run01 \
-  --case CA2_A2_G1_R01 --no-previews
+IRREGULAR_REMOTE_EXECUTION=1 \
+  bash scripts/run_irregular_progressive_gates_3d.sh
+
+IRREGULAR_2D_REMOTE_EXECUTION=1 \
+  bash scripts/run_irregular_progressive_gates_2d.sh
 ```
 
-Debe repetirse además `CA4_A3_G4_R03_run01` bajo la misma raíz. Solo cuando ambos
-canarios pasan puede emitirse la autorización independiente:
+Cada script solo emite su autorización cuando las 1.000 formas, el PNG y los
+seis casos pasan. La autorización liga byte a byte esa evidencia, la
+configuración, el código, el launcher y, cuando aplica, los workers. Las salidas
+oficiales nuevas son `output/external_campaign_2d_randomized_v3_irregular` y
+`output/external_campaign_3d_w100_randomized_v3_irregular`:
 
 ```bash
 python -m external_postprocess.irregular_gate_e_authorization
 bash scripts/run_irregular_campaign_3d_server.sh start
 bash scripts/run_irregular_campaign_3d_server.sh status
+
+python -m external_postprocess.irregular_gate_2d_authorization
+bash scripts/run_irregular_campaign_2d_server.sh start
+bash scripts/run_irregular_campaign_2d_server.sh status
 ```
 
-La autorización queda ligada byte a byte a los dos canarios, la configuración,
-el código, el launcher y los workers. No sirve para la campaña histórica ni
-acepta selecciones parciales, `--limit`, `--overwrite` o una salida distinta.
-Solo este perfil irregular opta explícitamente por
-`terminal_scale_policy=prefer_relaxed_0.999`: después de PyBullet prueba una vez
-la semejanza uniforme `0.999` y omite SQP únicamente si ya obtiene las cuatro
-métricas terminales exactamente nulas, SAT independiente válido y auditoría de
-semejanza válida. La evidencia conserva `sqp=null`, versiones SQP ejecutadas en
-`null`, `full_scale_solver_attempted=false` y `sqp_worker_executed=false`; el worker configurado se sigue
-sondeando para ligar el entorno y permitir el fallback completo si falla el
-intento temprano.
-La campaña 2D completa usa su configuración propia y una salida separada. Al
-terminar ambas, `scripts/audit_irregular_campaign_pair.py` exige 72/72 válidos
-por dimensión, hashes de terminación íntegros, fracciones dentro de tolerancia
-y, en 3D, escala `1.0` o `0.999` y métricas terminales exactamente nulas.
+No sirve para la campaña histórica ni acepta selecciones parciales, `--limit`,
+`--overwrite` o una salida distinta. El inicializador de producción no destruye
+un estado que ya demuestra cero contactos y cero paredes. Ordena
+determinísticamente las AABB orientadas, abre capas globales disjuntas en Y y
+mantiene dentro de cada capa el espacio libre máximo en X-Z. No existe fallback
+de crecimiento SAT: si esta construcción certificable falla, el caso termina
+explícitamente; no retorna al estado penetrado de ruido azul, no entra a
+PyBullet y no usa un cuboctaedro de emergencia.
+Los poliedros 3D nuevos usan `compact_chamfered_cube`: siguen siendo convexos e
+irregulares, con 6–10 caras, pero la puerta limita la inflación OBB/volumen a
+media `1.55` y máximo `2.0`. El valor histórico `random_halfspaces` permanece
+como predeterminado fuera de este perfil. En 2D, `irregular_slot_2d` intenta
+rectángulos orientados guillotina y cae a colocación SAT secuencial; ambas rutas
+parten y terminan sin solapes y quedan registradas.
+Solo este perfil conserva explícitamente
+`terminal_scale_policy=prefer_relaxed_0.999` por compatibilidad con el terminador
+reutilizable. La política nunca reduce un estado ya válido a escala `1.0`: los
+canarios certificados deben terminar a escala completa, con
+`pybullet_worker_executed=false`, `sqp_worker_executed=false`, lista OSQP vacía y
+versiones de ambos workers ejecutados en `null`. Los intérpretes configurados se
+siguen sondeando y sellando en la autorización sin fingir que fueron invocados.
+Al terminar ambas, `scripts/audit_irregular_campaign_pair.py` y el modo `pair`
+de `scripts/characterize_irregular_campaign.py` exigen 72/72 válidos por
+dimensión, 144 claves dimensionales únicas, hashes de terminación íntegros,
+fracciones dentro de tolerancia y métricas terminales exactamente nulas.
 
 ## Modelo partícula-matriz y mallado con Gmsh
 

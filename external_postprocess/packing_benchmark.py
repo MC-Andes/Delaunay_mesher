@@ -188,8 +188,21 @@ def _reject_official_campaign_outdir(
         (repository / "output" / "external_campaign_3d_w100").resolve(
             strict=False
         ),
+        (repository / "output" / "external_campaign_3d_w100_randomized_v2").resolve(
+            strict=False
+        ),
         (
             repository / "output" / "external_campaign_irregular_3d_w100"
+        ).resolve(strict=False),
+        (
+            repository
+            / "output"
+            / "external_campaign_3d_w100_randomized_v3_irregular"
+        ).resolve(strict=False),
+        (
+            repository
+            / "output"
+            / "external_campaign_2d_randomized_v3_irregular"
         ).resolve(strict=False),
     )
     if any(candidate == official or official in candidate.parents for official in officials):

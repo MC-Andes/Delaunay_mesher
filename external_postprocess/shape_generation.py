@@ -16,6 +16,24 @@ import numpy as np
 
 _EPS = 64.0 * np.finfo(float).eps
 
+# Marco de seis semiespacios obtenido una sola vez mediante una búsqueda
+# determinista fuera de línea. Es deliberadamente cercano a un cubo, pero sus
+# normales opuestas y sus doce familias de aristas no son paralelas. Las
+# perturbaciones por partícula y los chaflanes se aplican sobre este marco.
+_COMPACT_CUBE_NORMALS = np.asarray(
+    (
+        (0.9878042040518936, -0.11645450609266707, -0.10334990308712332),
+        (-0.9991782016322904, 0.0052378527242402445, -0.04019311236643684),
+        (0.10624208650282582, 0.9937090616879248, -0.03542484685683446),
+        (0.019824261877783887, -0.994162878161904, -0.10605267712717277),
+        (-0.1274419774317798, 0.029433897835905554, 0.9914091930411293),
+        (-0.012941991759091977, 0.09393279680960469, -0.9954944171279081),
+    ),
+    dtype=float,
+)
+
+POLYHEDRON_STRATEGIES = frozenset(("random_halfspaces", "compact_chamfered_cube"))
+
 
 class ShapeGenerationError(RuntimeError):
     """Indica que no se pueden satisfacer las restricciones geométricas."""
@@ -473,6 +491,73 @@ def radial_symmetry_break_index(vertices: np.ndarray) -> float:
     return float(np.min(upper) / mean_radius)
 
 
+def oriented_bounding_box_ratio(
+    vertices: np.ndarray,
+    facets: Sequence[Sequence[int]] = (),
+) -> float:
+    """Mide el cociente entre la menor caja orientada candidata y la forma.
+
+    En 2D se evalúa el rectángulo asociado con cada arista, que es exacto para
+    un polígono convexo. En 3D se enumeran marcos cara--arista: cada normal de
+    cara fija un eje y cada arista del poliedro, proyectada sobre esa cara, fija
+    otro. Esta familia es determinista, invariante ante transformaciones rígidas
+    y más amplia que usar solo las aristas incidentes a la cara.
+    """
+
+    points = np.asarray(vertices, dtype=float)
+    if points.ndim != 2 or points.shape[1] not in (2, 3):
+        raise ValueError("vertices must be an (n, 2) or (n, 3) array")
+    if not np.all(np.isfinite(points)):
+        raise ValueError("vertices must be finite")
+    best = float("inf")
+    if points.shape[1] == 2:
+        measure = polygon_area(points)
+        edges = np.roll(points, -1, axis=0) - points
+        for edge in edges:
+            length = float(np.linalg.norm(edge))
+            if length <= _EPS:
+                raise ValueError("oriented box is undefined for zero-length edges")
+            axis_x = edge / length
+            axis_y = np.asarray((-axis_x[1], axis_x[0]))
+            extents = np.ptp(points @ np.column_stack((axis_x, axis_y)), axis=0)
+            best = min(best, float(np.prod(extents)))
+    else:
+        if not facets:
+            raise ValueError("3-D oriented box requires facets")
+        measure = polyhedron_volume(points, facets)
+        edge_indices = sorted(
+            {
+                tuple(sorted((int(first), int(face[(index + 1) % len(face)]))))
+                for face in facets
+                for index, first in enumerate(face)
+            }
+        )
+        edge_vectors = [points[second] - points[first] for first, second in edge_indices]
+        for face in facets:
+            face_points = points[np.asarray(face, dtype=int)]
+            normal = np.cross(
+                face_points[1] - face_points[0],
+                face_points[2] - face_points[0],
+            )
+            normal_length = float(np.linalg.norm(normal))
+            if normal_length <= _EPS:
+                raise ValueError("oriented box is undefined for degenerate faces")
+            axis_z = normal / normal_length
+            for edge in edge_vectors:
+                projected = edge - axis_z * float(np.dot(edge, axis_z))
+                projected_length = float(np.linalg.norm(projected))
+                if projected_length <= _EPS:
+                    continue
+                axis_x = projected / projected_length
+                axis_y = np.cross(axis_z, axis_x)
+                frame = np.column_stack((axis_x, axis_y, axis_z))
+                extents = np.ptp(points @ frame, axis=0)
+                best = min(best, float(np.prod(extents)))
+    if not np.isfinite(best) or not np.isfinite(measure) or measure <= _EPS:
+        raise ValueError("oriented box ratio is undefined for a degenerate shape")
+    return best / measure
+
+
 def _target_ratio(
     sample: Any,
     elongated: bool,
@@ -704,6 +789,177 @@ def _generate_controlled_face_polyhedron(
     return vertices, facets
 
 
+def _polyhedron_from_halfspaces(
+    normals: np.ndarray,
+    distances: np.ndarray,
+) -> tuple[np.ndarray, tuple[tuple[int, ...], ...]]:
+    """Interseca pocos semiespacios ``normal·x <= distance`` sin SciPy."""
+
+    planes = np.asarray(normals, dtype=float)
+    offsets = np.asarray(distances, dtype=float)
+    if (
+        planes.ndim != 2
+        or planes.shape[1] != 3
+        or offsets.shape != (len(planes),)
+        or len(planes) < 4
+        or not np.all(np.isfinite(planes))
+        or not np.all(np.isfinite(offsets))
+        or np.any(offsets <= 0.0)
+    ):
+        raise ShapeGenerationError("invalid compact half-space system")
+    dual = planes / offsets[:, None]
+    plane_tolerance = 2.0e-9
+    candidates: list[np.ndarray] = []
+    for first in range(len(dual) - 2):
+        for second in range(first + 1, len(dual) - 1):
+            for third in range(second + 1, len(dual)):
+                matrix = dual[np.asarray((first, second, third), dtype=int)]
+                if abs(float(np.linalg.det(matrix))) <= 2.0e-11:
+                    continue
+                vertex = np.linalg.solve(matrix, np.ones(3, dtype=float))
+                if np.all(dual @ vertex <= 1.0 + plane_tolerance) and not any(
+                    float(np.linalg.norm(vertex - stored)) <= 5.0e-8
+                    for stored in candidates
+                ):
+                    candidates.append(vertex)
+    if len(candidates) < 4:
+        raise ShapeGenerationError("compact half-space intersection is degenerate")
+    template = np.asarray(candidates, dtype=float)
+    facets_list: list[tuple[int, ...]] = []
+    for normal in dual:
+        indices = np.flatnonzero(
+            np.abs(template @ normal - 1.0) <= 8.0 * plane_tolerance
+        )
+        if len(indices) < 3:
+            raise ShapeGenerationError("a compact half-space is inactive")
+        unit_normal = normal / np.linalg.norm(normal)
+        reference = (
+            np.array([1.0, 0.0, 0.0])
+            if abs(float(unit_normal[0])) < 0.8
+            else np.array([0.0, 1.0, 0.0])
+        )
+        axis_u = np.cross(reference, unit_normal)
+        axis_u /= np.linalg.norm(axis_u)
+        axis_v = np.cross(unit_normal, axis_u)
+        face_center = np.mean(template[indices], axis=0)
+        relative = template[indices] - face_center
+        angles = np.arctan2(relative @ axis_v, relative @ axis_u)
+        facets_list.append(tuple(int(indices[index]) for index in np.argsort(angles)))
+    facets = tuple(facets_list)
+    incidence: dict[tuple[int, int], int] = {}
+    for face in facets:
+        for index, first in enumerate(face):
+            edge = tuple(sorted((first, face[(index + 1) % len(face)])))
+            incidence[edge] = incidence.get(edge, 0) + 1
+    if not incidence or any(count != 2 for count in incidence.values()):
+        raise ShapeGenerationError("compact polyhedron is not a closed two-manifold")
+    return template, facets
+
+
+def _generate_compact_chamfered_cube(
+    rng: np.random.Generator,
+    ratio: float,
+    face_count: int,
+    radial_jitter: float,
+) -> tuple[np.ndarray, tuple[tuple[int, ...], ...]]:
+    """Genera un hexaedro inclinado compacto con cero a cuatro chaflanes.
+
+    Las seis normales base evitan las familias paralelas de una caja. Los
+    chaflanes se toman de una de las dos clases de paridad de sus vértices, por
+    lo que nunca se cortan dos extremos unidos por una arista. El resultado usa
+    entre seis y diez caras y conserva una caja orientada mucho más eficiente
+    que una nube de semiespacios uniformes sobre la esfera.
+    """
+
+    if not 6 <= face_count <= 10:
+        raise ShapeGenerationError("compact polyhedra require between six and ten faces")
+    normal_jitter = 0.012 * radial_jitter
+    normals: list[np.ndarray] = []
+    for base in _COMPACT_CUBE_NORMALS:
+        perturbation = rng.normal(size=3)
+        perturbation -= base * float(np.dot(perturbation, base))
+        normal = base + normal_jitter * perturbation
+        normal /= np.linalg.norm(normal)
+        normals.append(normal)
+    plane_normals = np.asarray(normals, dtype=float)
+    plane_distances = rng.uniform(
+        1.0 - radial_jitter,
+        1.0 + radial_jitter,
+        size=6,
+    )
+
+    base_vertices: list[np.ndarray] = []
+    tags: list[tuple[int, int, int]] = []
+    for x_side in (0, 1):
+        for y_side in (0, 1):
+            for z_side in (0, 1):
+                tag = (x_side, y_side, z_side)
+                indices = (x_side, 2 + y_side, 4 + z_side)
+                matrix = plane_normals[np.asarray(indices, dtype=int)]
+                if abs(float(np.linalg.det(matrix))) <= 2.0e-11:
+                    raise ShapeGenerationError("compact cube frame is degenerate")
+                vertex = np.linalg.solve(
+                    matrix,
+                    plane_distances[np.asarray(indices, dtype=int)],
+                )
+                if np.any(plane_normals @ vertex > plane_distances + 1.0e-8):
+                    raise ShapeGenerationError("compact cube frame changed combinatorics")
+                base_vertices.append(vertex)
+                tags.append(tag)
+
+    chamfer_count = face_count - 6
+    if chamfer_count:
+        parity = int(rng.integers(0, 2))
+        candidates = [
+            index for index, tag in enumerate(tags) if sum(tag) % 2 == parity
+        ]
+        rng.shuffle(candidates)
+        chamfer_normals: list[np.ndarray] = []
+        chamfer_distances: list[float] = []
+        chamfer_normal_jitter = 0.18 if chamfer_count == 4 else 0.06
+        base_array = np.asarray(base_vertices, dtype=float)
+        for vertex_index in candidates[:chamfer_count]:
+            tag = tags[vertex_index]
+            incident = (tag[0], 2 + tag[1], 4 + tag[2])
+            normal = np.sum(
+                plane_normals[np.asarray(incident, dtype=int)], axis=0
+            )
+            normal /= np.linalg.norm(normal)
+            perturbation = rng.normal(size=3)
+            perturbation -= normal * float(np.dot(perturbation, normal))
+            normal += chamfer_normal_jitter * perturbation
+            normal /= np.linalg.norm(normal)
+            projections = base_array @ normal
+            ordered = np.sort(projections)
+            gap = float(ordered[-1] - ordered[-2])
+            if gap <= _EPS:
+                raise ShapeGenerationError("compact chamfer has no supporting gap")
+            depth = float(rng.uniform(0.4, 0.65))
+            chamfer_normals.append(normal)
+            chamfer_distances.append(
+                float(projections[vertex_index]) - depth * gap
+            )
+        plane_normals = np.vstack((plane_normals, np.asarray(chamfer_normals)))
+        plane_distances = np.concatenate(
+            (plane_distances, np.asarray(chamfer_distances))
+        )
+
+    template, facets = _polyhedron_from_halfspaces(
+        plane_normals,
+        plane_distances,
+    )
+    if len(facets) != face_count:
+        raise ShapeGenerationError("compact polyhedron lost a requested face")
+    whitened = _whiten(template)
+    middle = float(rng.uniform(1.0, ratio))
+    singular_values = np.array([ratio, middle, 1.0], dtype=float)
+    singular_values /= np.cbrt(np.prod(singular_values))
+    vertices = whitened @ np.diag(singular_values) @ _rotation_3d(rng).T
+    if polyhedron_signed_volume(vertices, facets) < 0.0:
+        facets = tuple(tuple(reversed(face)) for face in facets)
+    return vertices, facets
+
+
 def generate_shape(
     sample: Any,
     dimension: int,
@@ -723,6 +979,7 @@ def generate_shape(
     minimum_parallel_angle_degrees: float = 2.0,
     minimum_radial_separation_ratio: float = 0.0,
     max_regeneration_attempts: int = 256,
+    polyhedron_strategy: str = "random_halfspaces",
 ) -> ConvexParticle:
     """Genera una partícula convexa desde un mapeo o una muestra estructurada.
 
@@ -808,6 +1065,20 @@ def generate_shape(
         raise ValueError("radial_jitter must be in [0, 1)")
     if max_regeneration_attempts < 1:
         raise ValueError("max_regeneration_attempts must be positive")
+    if polyhedron_strategy not in POLYHEDRON_STRATEGIES:
+        choices = ", ".join(sorted(POLYHEDRON_STRATEGIES))
+        raise ValueError(f"polyhedron_strategy must be one of: {choices}")
+    if dimension == 2 and polyhedron_strategy != "random_halfspaces":
+        raise ValueError("polyhedron_strategy applies only to 3-D generation")
+    if polyhedron_strategy == "compact_chamfered_cube":
+        if face_bounds is None:
+            raise ValueError(
+                "compact_chamfered_cube requires an explicit face_count_range"
+            )
+        if face_bounds[1] < 6:
+            raise ValueError(
+                "compact_chamfered_cube requires at least six allowed faces"
+            )
 
     last_feature: tuple[float, float | None] | None = None
     last_quality: tuple[float, float, float] | None = None
@@ -821,10 +1092,20 @@ def generate_shape(
                     count = int(generator.integers(lower_vertices, upper_vertices + 1))
                     vertices, facets = _generate_polyhedron(generator, ratio, count, radial_jitter)
                 else:
-                    count = int(generator.integers(face_bounds[0], face_bounds[1] + 1))
-                    vertices, facets = _generate_controlled_face_polyhedron(
-                        generator, ratio, count, radial_jitter
+                    lower_faces = (
+                        max(6, face_bounds[0])
+                        if polyhedron_strategy == "compact_chamfered_cube"
+                        else face_bounds[0]
                     )
+                    count = int(generator.integers(lower_faces, face_bounds[1] + 1))
+                    if polyhedron_strategy == "compact_chamfered_cube":
+                        vertices, facets = _generate_compact_chamfered_cube(
+                            generator, ratio, count, radial_jitter
+                        )
+                    else:
+                        vertices, facets = _generate_controlled_face_polyhedron(
+                            generator, ratio, count, radial_jitter
+                        )
         except ShapeGenerationError:
             continue
         actual_face_count = len(vertices) if dimension == 2 else len(facets)
@@ -968,6 +1249,7 @@ def section_particles(
 
 __all__ = [
     "ConvexParticle",
+    "POLYHEDRON_STRATEGIES",
     "ShapeGenerationError",
     "aspect_ratio",
     "equivalent_diameter",
@@ -975,6 +1257,7 @@ __all__ = [
     "generate_shapes",
     "measure_aspect_ratio",
     "minimum_parallel_separation_degrees",
+    "oriented_bounding_box_ratio",
     "polygon_area",
     "polygon_centroid",
     "polygon_signed_area",
