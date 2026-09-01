@@ -137,6 +137,10 @@ def test_production_dense_cases_are_full_scale_deterministic_and_exactly_separat
     if expected_attempts == 2:
         assert packed.report["exact_free_space_reconstruction"] is True
         assert packed.report["frozen_placements_preserved"] is True
+        assert packed.report["frozen_reconstruction_order"] == (
+            "original_deterministic_layer_placement_order"
+        )
+        assert packed.report["residual_component_pruning"] is True
         assert packed.report["frozen_placement_count"] > 0
         assert packed.report["rolled_back_placement_count"] > 0
         assert packed.report["residual_particle_count"] == (

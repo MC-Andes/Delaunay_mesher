@@ -336,6 +336,10 @@ def test_real_small_layer_exhaustion_rolls_terminal_layer_and_continues_once(
     assert result.report["preceding_certified_layer_failure"] == failure
     assert result.report["structural_attempt_count"] == 2
     assert result.report["exact_free_space_reconstruction"] is True
+    assert result.report["frozen_reconstruction_order"] == (
+        "original_deterministic_layer_placement_order"
+    )
+    assert result.report["residual_component_pruning"] is True
     assert result.report["frozen_placements_preserved"] is True
     assert result.report["rolled_back_placement_count"] > 0
     terminal_lower = max(
@@ -398,6 +402,8 @@ def test_real_small_layer_exhaustion_rolls_terminal_layer_and_continues_once(
         ("rolled_back_placement_count", 0),
         ("residual_particle_count", 1),
         ("exact_free_space_reconstruction", False),
+        ("residual_component_pruning", False),
+        ("frozen_reconstruction_order", "particle_id_order"),
         ("frozen_placements_preserved", False),
         ("frozen_placements_sha256", "0" * 63),
     ):

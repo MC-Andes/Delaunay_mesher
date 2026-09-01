@@ -53,6 +53,7 @@ _CERTIFIED_PORTFOLIO_POLICY = (
 _GLOBAL_LAYER_CORNER_POLICY = (
     "lower_xz_corner_with_height_slack_first_layer_candidate"
 )
+_FROZEN_RECONSTRUCTION_ORDER = "original_deterministic_layer_placement_order"
 _FORBIDDEN_SLOT_GATE_RESCUE_KEY_TOKENS = (
     "guillotine",
     "restart",
@@ -998,10 +999,13 @@ def terminal_layer_exact_continuation_certificate_problems(
         "terminal_layer_selected_by_maximum_lower",
         "frozen_placements_preserved",
         "exact_free_space_reconstruction",
+        "residual_component_pruning",
         "terminal_layer_exact_continuation_capacity_gate",
     ):
         if gate.get(name) is not True:
             problems.append(f"slot_capacity_gate.{name} is not true")
+    if gate.get("frozen_reconstruction_order") != _FROZEN_RECONSTRUCTION_ORDER:
+        problems.append("slot_capacity_gate.frozen_reconstruction_order changed")
 
     counts: dict[str, int] = {}
     for name, minimum in (
@@ -2303,13 +2307,14 @@ def _pack_terminal_layer_exact_continuation(
     maximum_free_box_count = 1
     maximum_intersections = 0
     cumulative_intersections = 0
-    for placed in sorted(frozen, key=lambda item: _stable_id_key(item.particle_id)):
+    residual_component_minimum = suffix_component_minimum[0]
+    for placed in frozen:
         free_boxes, intersected = _subtract_slot_from_all_free_boxes(
             free_boxes,
             placed.slot_lower,
             placed.slot_upper,
             tolerance=partial_state.split_tolerance,
-            remaining_component_minimum=None,
+            remaining_component_minimum=residual_component_minimum,
         )
         cumulative_intersections += intersected
         maximum_intersections = max(maximum_intersections, intersected)
@@ -2349,6 +2354,8 @@ def _pack_terminal_layer_exact_continuation(
                 "frozen_placements_preserved": True,
                 "frozen_placements_sha256": frozen_sha256,
                 "exact_free_space_reconstruction": True,
+                "frozen_reconstruction_order": _FROZEN_RECONSTRUCTION_ORDER,
+                "residual_component_pruning": True,
                 "continuation_free_box_count": continuation_free_box_count,
                 "free_space_rule": _MEB_FREE_SPACE_RULE,
                 "particle_order": _MEB_PARTICLE_ORDER,
@@ -2459,6 +2466,8 @@ def _pack_terminal_layer_exact_continuation(
         "frozen_placements_preserved": True,
         "frozen_placements_sha256": frozen_sha256,
         "exact_free_space_reconstruction": True,
+        "frozen_reconstruction_order": _FROZEN_RECONSTRUCTION_ORDER,
+        "residual_component_pruning": True,
         "aabb_inside_container": True,
         "aabb_pairwise_interior_disjoint": True,
         "certified_pairwise_aabb_separation": partial_state.separation,

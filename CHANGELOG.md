@@ -28,8 +28,9 @@ Los cambios notables se documentan aquí siguiendo
   ejecuta una sola pasada `deterministic_global_layers_maxrect` y sólo ante
   `global_layers_maxrect_exhausted` congela las capas inferiores, revierte la
   capa terminal completa y ejecuta una sola continuación residual exacta. El
-  espacio libre se reconstruye restando los slots congelados; nunca se reinicia
-  MEB desde cero. Registra por separado
+  espacio libre se reconstruye en el orden determinista original, restando los
+  slots congelados y podando cajas menores que el mínimo residual por eje;
+  nunca se reinicia MEB desde cero. Registra por separado
   `pybullet_worker_executed=false`,
   `sqp_worker_executed=false`, el cortocircuito `already_separated` y versiones
   ejecutadas nulas. Sella la capa revertida, el digest y los conteos congelado,

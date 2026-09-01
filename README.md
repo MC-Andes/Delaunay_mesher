@@ -147,7 +147,9 @@ MaxRects X-Z. Sólo si esa pasada termina con el diagnóstico certificado
 `deterministic_terminal_layer_exact_continuation` congela todas las capas
 inferiores, revierte exactamente la capa terminal completa, reconstruye el
 espacio libre restando los slots congelados y coloca una sola vez el conjunto
-residual. No descarta todo el prefijo ni ejecuta MEB desde cero. Tampoco hay
+residual. Durante esa reconstrucción descarta de forma segura cajas incapaces
+de alojar el mínimo residual por eje. No descarta todo el prefijo ni ejecuta
+MEB desde cero. Tampoco hay
 guillotina, parámetros de rescate, reinicios, PyBullet, SQP o crecimiento SAT.
 El reporte sella la capa revertida, los conteos congelado/revertido/residual, el
 SHA-256 de las poses congeladas, la reconstrucción exacta y uno o dos intentos
