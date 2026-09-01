@@ -34,7 +34,7 @@
 **Fecha de corte:** 2026-08-31, zona horaria America/Bogota  
 **Estado del trabajo:** diagnóstico e implementación cerrados; no hay campaña oficial activa  
 **Repositorio local:** `/Users/nuseche/Desktop/Delaunay_mesher`  
-**Repositorio remoto aislado de ejecución:** `useche@100.94.81.38:/home/useche/Delaunay_mesher_irregular_dev`  
+**Repositorio remoto aislado de ejecución:** `useche@100.94.81.38:/home/useche/Delaunay_mesher_irregular_dev`
 **Repositorio histórico que no debe tocarse:** `useche@100.94.81.38:/home/useche/Delaunay_mesher_3d_campaign`
 
 ## 1. Objetivo vigente y criterios no negociables

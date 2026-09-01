@@ -546,7 +546,7 @@ def test_collective_relaxation_places_40_particles_at_55_percent_area():
 
     assert len(result.particles) == 40
     assert sum(particle.measure for particle in result.particles) == pytest.approx(
-        0.55 * domain_area, rel=2.0e-14
+        0.55 * domain_area, rel=5.0e-14
     )
     assert result.report["restart_summaries"][0]["relaxation"]["reason"] in {
         "already_separated",

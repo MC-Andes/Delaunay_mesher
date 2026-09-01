@@ -87,7 +87,7 @@ amplia 0,163 s. Por tanto, el sistema ya evita materializar un problema SAT de
 todos contra todos.
 
 | Medida | Base física 0,999 | Proxy 1,002, etapa 1 | Proxy 1,002, etapa 2 |
-|---|---:|---:|---:|
+| --- | ---: | ---: | ---: |
 | Candidatos AABB | 14 055 | 14 064 | 14 056 |
 | Contactos partícula-partícula | 1 421 | 897 | 843 |
 | Contactos con paredes | 427 | 384 | 371 |
@@ -140,7 +140,7 @@ linealizado: no cambia pesos, tolerancias ni el criterio geométrico posterior.
 El benchmark evita una conclusión simplista:
 
 | Estado | Global, setup+solve | Bloques, suma setup+solve | Tiempo total del worker | Resultado |
-|---|---:|---:|---:|---|
+| --- | ---: | ---: | ---: | --- |
 | Base física 0,999 | 0,137 s | 0,144 s | 0,193 s en bloques | No acelera; domina el componente de 1 039 cuerpos |
 | Proxy etapa 2 | 0,117 s | 0,052 s | 0,125 s en bloques frente a 0,131 s global | 2,23× en solver, casi neutro extremo a extremo |
 
@@ -158,7 +158,7 @@ restantes corresponden principalmente a reconstruir geometría y evaluar
 contactos completos para cada fracción de retroceso.
 
 | Iteración | Contactos | Fracción aceptada | Guards nuevos | Pool de guards | Iteraciones OSQP | Tiempo OSQP |
-|---:|---:|---:|---:|---:|---:|---:|
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | 1 330 | 1 | 1 114 | 1 114 | 1 275 | 0,151 s |
 | 2 | 1 533 | 1 | 1 352 | 2 466 | 425 | 0,049 s |
 | 3 | 2 524 | 1/2 | 691 | 3 157 | 1 750 | 0,295 s |
@@ -191,7 +191,7 @@ búsqueda que finalmente aceptara otra fracción. No se cambió ningún parámet
 físico.
 
 | Medida | Histórico | Primer filtro causal |
-|---|---:|---:|
+| --- | ---: | ---: |
 | Tiempo `finish_sqp` | 108,85 s | 72,40 s |
 | Tiempo fuera del solver | 96,73 s | 50,68 s |
 | Evaluaciones de búsqueda lineal | 86 derivadas | 57 medidas |
@@ -209,7 +209,7 @@ El perfil aislado de la segunda dirección explica por qué. Desde los 1 330
 contactos, el QP que solo conoce los contactos activos produce:
 
 | Fracción | Contactos | Nuevos | Perdidos | Suma de penetraciones² | Máxima penetración |
-|---:|---:|---:|---:|---:|---:|
+| ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | 1 533 | 1 372 | 1 169 | 0,004874 | 0,015500 |
 | 1/2 | 2 385 | 1 189 | 134 | 0,003002 | 0,012618 |
 | 1/4 | 2 365 | 1 093 | 58 | 0,004570 | 0,018931 |
@@ -230,7 +230,7 @@ Se ensayaron tres correcciones dirigidas sobre exactamente la segunda dirección
 sin cambiar parámetros físicos:
 
 | Prueba | Tamaño/costo | Contactos nuevos en la fracción 1/64 | Conclusión |
-|---|---:|---:|---|
+| --- | ---: | ---: | --- |
 | Working set proactivo por alcance rígido | 27 837 pares, 9 172 guards, 20 570 variables, 31 072 filas, 6,66 s de OSQP | 239 | Demasiado grande y todavía incompleto |
 | Los mismos guards con slack exactamente cero | Igual orden | 239 | La holgura no era la causa |
 | Generación iterativa de cortes con rotación | Pool `0 → 572 → 763 → 778 → 780` | se fija en 426 | La relinealización rotacional no converge |
@@ -277,7 +277,7 @@ completas. Recuperó el primer paso útil `1 848 → 1 330` con fracción 1 y lu
 cerró dos episodios traslacionales, terminando en 1 321 contactos:
 
 | Medida | Histórico | Filtro causal inicial | Híbrido P0 |
-|---|---:|---:|---:|
+| --- | ---: | ---: | ---: |
 | Tiempo de `finish_sqp` | 108,85 s | 72,40 s | 36,60 s |
 | Contactos terminales | 2 723 | 1 330 | 1 321 |
 | Tiempo interno de solver | 12,12 s | 21,72 s | 2,89 s |
@@ -322,7 +322,7 @@ una pose terminal. Los cinco SQP redujeron parcial o marginalmente el residual,
 pero cada proyección exacta completa volvió a aumentarlo:
 
 | Etapa | Entrada | Salida | Cambio |
-|---|---:|---:|---:|
+| --- | ---: | ---: | ---: |
 | SQP 1 | 1 848 | 1 321 | -527 |
 | Exacta 1 | 1 398 | 2 187 | +789 |
 | SQP 2 | 2 187 | 1 525 | -662 |
@@ -597,7 +597,7 @@ repitió CA2 y CA4 después del último cambio de código. No escribió en las r
 oficiales ni ejecutó workers PyBullet/SQP:
 
 | Canario | Partículas | Capas | Altura Y usada | Inicialización | Backend total | Resultado |
-|---|---:|---:|---:|---:|---:|---|
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
 | `CA2_A2_G1_R01_run03` | 480 | 8 | 164,105780 | 6,409 s | 7,831 s | escala 1,0; cuatro ceros |
 | `CA4_A3_G4_R03_run03` | 1 678 | 18 | 198,500049 | 31,533 s | 42,006 s | escala 1,0; cuatro ceros |
 

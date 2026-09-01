@@ -17,7 +17,7 @@ La verificación estricta rechaza archivos faltantes, modificados o adicionales.
 ## Métricas base
 
 | Métrica | Valor |
-|---|---:|
+| --- | ---: |
 | Casos válidos | 72/72 |
 | Partículas totales | 72.066 |
 | Partículas por caso, mínimo–máximo | 360–1.678 |
