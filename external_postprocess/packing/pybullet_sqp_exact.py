@@ -35,6 +35,7 @@ from .exact_finish import independent_validate_exact
 from .optimization_finish import SqpFinishSettings
 from .irregular_slot_packing import (
     IrregularSlotPackingError,
+    certified_slot_portfolio_problems,
     pack_irregular_slots,
 )
 from .pybullet_reference import (
@@ -53,8 +54,11 @@ from .sqp_exact_finish import (
 
 
 BACKEND_FORMAT_VERSION = 1
-BACKEND_ALGORITHM_VERSION = "pybullet_sqp_exact/5"
+BACKEND_ALGORITHM_VERSION = "pybullet_sqp_exact/6"
 _CERTIFIED_SLOT_INITIALIZERS = {
+    "deterministic_global_layers_maxrect": (
+        "certified_zero_contact_global_layers_maxrect"
+    ),
     "deterministic_maximal_empty_boxes_3d": (
         "certified_zero_contact_maximal_empty_boxes_3d"
     ),
@@ -368,10 +372,9 @@ def _initial_separated_state(
 ) -> tuple[tuple[PlacedParticle, ...], dict[str, Any]]:
     """Construye un estado inicial certificado sin contactos ni paredes.
 
-    La única ruta aprobada construye slots AABB interiores y mutuamente
-    disjuntos mediante cajas vacías máximas. Si esa representación se agota,
-    falla de inmediato: nunca deriva a capas, guillotina, física, tanteos SAT
-    ni cambios de geometría.
+    El portafolio aprobado intenta una vez capas/MaxRects y, únicamente ante su
+    agotamiento estructural certificado, una vez cajas vacías máximas. Nunca
+    deriva a guillotina, reinicios, física, tanteos SAT ni cambios de geometría.
     """
 
     lower, upper = box_bounds(box, 3)
@@ -396,6 +399,30 @@ def _initial_separated_state(
     pipeline_initializer = _CERTIFIED_SLOT_INITIALIZERS.get(strategy)
     if pipeline_initializer is None:
         raise ValueError(f"unapproved certified slot strategy: {strategy!r}")
+    certificate_initialization = {
+        "strategy": strategy,
+        "placement_seed": int(seed),
+        "executed_restart_count": 0,
+        "structural_attempt_count": strategy_report.get(
+            "structural_attempt_count"
+        ),
+        "sat_separated_growth": None,
+        "slot_capacity_gate": strategy_report,
+    }
+    certificate_problems = certified_slot_portfolio_problems(
+        certificate_initialization,
+        particle_count=len(particles),
+        seed=int(seed),
+        box_lower=lower,
+        box_upper=upper,
+        separation=float(placement.clearance),
+        tolerance=float(placement.tolerance),
+    )
+    if certificate_problems:
+        raise ValueError(
+            "invalid certified structural portfolio report: "
+            + "; ".join(certificate_problems)
+        )
 
     evaluation = evaluate_contacts(
         population,
@@ -415,10 +442,10 @@ def _initial_separated_state(
         "pipeline_initializer": pipeline_initializer,
         "placement_seed": int(seed),
         "requested_max_restarts": int(placement.max_restarts),
-        "executed_restart_count": int(
-            strategy_report.get("restarts_used", 0)
-        )
-        + 1,
+        "executed_restart_count": 0,
+        "structural_attempt_count": int(
+            strategy_report["structural_attempt_count"]
+        ),
         "slot_capacity_gate": strategy_report,
         "sat_separated_growth": None,
         "blue_noise_settings_retained_for_compatibility": asdict(
@@ -876,11 +903,20 @@ class PyBulletSqpExactBackend:
             capacity_failure: Mapping[str, Any] | None = None
             if isinstance(error, _CertifiedInitializerFailure):
                 capacity_failure = error.capacity_report
+                failed_strategy = capacity_failure.get(
+                    "selected_strategy", capacity_failure.get("strategy")
+                )
                 initialization = {
-                    "strategy": "deterministic_maximal_empty_boxes_3d",
+                    "strategy": failed_strategy,
+                    "pipeline_initializer": _CERTIFIED_SLOT_INITIALIZERS.get(
+                        failed_strategy
+                    ),
                     "placement_seed": int(seed),
                     "requested_max_restarts": int(placement.max_restarts),
-                    "executed_restart_count": 1,
+                    "executed_restart_count": 0,
+                    "structural_attempt_count": capacity_failure.get(
+                        "structural_attempt_count"
+                    ),
                     "slot_capacity_gate": dict(capacity_failure),
                     "sat_separated_growth": None,
                     "initial_metrics": None,

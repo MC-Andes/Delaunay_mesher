@@ -188,13 +188,13 @@ def test_backend_runs_only_the_two_validated_kernels_and_reports_exact_acceptanc
     ]
     assert calls[0][4]["terminal_scale_policy"] == "full_scale_first"
     assert result.report["success"] is True
-    assert result.report["algorithm_version"] == "pybullet_sqp_exact/5"
+    assert result.report["algorithm_version"] == "pybullet_sqp_exact/6"
     assert result.report["production_backend_registered"] is True
     assert result.report["initialization"]["strategy"] == (
-        "deterministic_maximal_empty_boxes_3d"
+        "deterministic_global_layers_maxrect"
     )
     assert result.report["pipeline"]["initializer"] == (
-        "certified_zero_contact_maximal_empty_boxes_3d"
+        "certified_zero_contact_global_layers_maxrect"
     )
     assert result.report["initialization"]["initial_state_exactly_separated"] is True
     assert result.report["initialization"]["initial_metrics"] == {
@@ -203,7 +203,8 @@ def test_backend_runs_only_the_two_validated_kernels_and_reports_exact_acceptanc
         "sum_delta_squared": 0.0,
         "maximum_penetration": 0.0,
     }
-    assert result.report["initialization"]["executed_restart_count"] == 1
+    assert result.report["initialization"]["executed_restart_count"] == 0
+    assert result.report["initialization"]["structural_attempt_count"] == 1
     assert result.report["initialization"]["requested_max_restarts"] == 2
     assert result.report["metrics"] == {
         "contact_count": 0,
@@ -438,7 +439,7 @@ def test_backend_fails_fast_without_sat_growth_when_certified_slots_do_not_fit(
         "reason": "slot_volume_exceeds_container",
     }
     initialization = caught.value.report["initialization"]
-    assert initialization["strategy"] == "deterministic_maximal_empty_boxes_3d"
+    assert initialization["strategy"] is None
     assert initialization["initial_state_exactly_separated"] is False
     assert initialization["slot_capacity_gate"] == (
         caught.value.report["initializer_capacity_failure"]

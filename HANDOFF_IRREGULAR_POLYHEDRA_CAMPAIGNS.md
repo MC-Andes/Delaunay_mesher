@@ -22,16 +22,25 @@
 > completa reveló un segundo contraejemplo en `CA4_A2_G1_R01`: falló en el rango
 > 287 aunque las AABB mínimas pendientes sumaban solo 14.903 mm³ y quedaban
 > 247.315 mm³ libres, una razón de 16,595. La causa era fragmentación, no falta
-> de volumen ni costo SAT. El backend vigente `pybullet_sqp_exact/5` usa
-> exclusivamente `deterministic_maximal_empty_boxes_3d`: resta cada slot de
-> todas las cajas libres que intersecta, poda contenidos y conserva una
-> representación global solapante. No ejecuta capas, guillotina, reinicios,
-> PyBullet ni SQP como rescate. El prototipo y la integración Python 3.12
+> de volumen ni costo SAT. `/5`, que usaba MEB como ruta única, queda preservado
+> como historia de puerta fallida y no autoriza campañas. El backend vigente
+> `pybullet_sqp_exact/6` ejecuta exactamente una pasada
+> `deterministic_global_layers_maxrect` y, sólo ante su agotamiento estructural
+> certificado, exactamente una pasada `deterministic_maximal_empty_boxes_3d`.
+> No contiene guillotina, reinicios, PyBullet ni SQP como rescate. El prototipo
+> y la integración Python 3.12
 > completaron `CA4_A2_G1_R01` (721/721) y `CA4_A3_G4_R03` (1.678/1.678), con
 > todas las parejas AABB/SAT válidas, escala 1,0 y cuatro métricas cero; la
-> prueba integrada conjunta tardó 88,18 s y usó como máximo unos 102 MB. Las
-> evidencias `/4` fallidas se preservaron como diagnóstico y las nuevas puertas
-> y autorizaciones `/5` deben emitirse antes de las 144 campañas.
+> prueba integrada conjunta tardó 88,18 s y usó como máximo unos 102 MB. La
+> matriz independiente de siete canarios aprobó 7/7 con repeticiones
+> deterministas; artefacto
+> `/home/useche/delaunay_scratch/meb_policy_matrix_20260901T_new/portfolio_matrix.json`,
+> SHA-256 `3290fe703f08493509d9de5a0b4eed5a4a232c8bb0ff75f5d067f3c12e4ede97`.
+> El reporte causal del portafolio es
+> `/home/useche/delaunay_scratch/ca4_a2_g4_r01_meb_causal_20260901/pure_layers_then_meb_seven_canaries_v1.json`,
+> SHA-256 `65800168bcbf37b5ff443a122727eb640b61ed6c5c65e631eb8c4471bb82ab8f`.
+> Las evidencias `/4` y `/5` fallidas se preservan como diagnóstico; las nuevas
+> puertas y autorizaciones `/6` deben emitirse antes de las 144 campañas.
 
 **Fecha de corte:** 2026-08-31, zona horaria America/Bogota  
 **Estado del trabajo:** diagnóstico e implementación cerrados; no hay campaña oficial activa  

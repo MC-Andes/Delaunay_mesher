@@ -36,7 +36,7 @@ from .config import (
 from .export_2d import write_2d
 from .export_3d import write_3d
 from .placement import PlacementError, PlacementSettings, place_shapes
-from .packing.irregular_slot_packing import maximal_empty_boxes_certificate_problems
+from .packing.irregular_slot_packing import certified_slot_portfolio_problems
 from .packing.pybullet_sqp_exact import BACKEND_ALGORITHM_VERSION
 from .packing.sqp_exact_finish import (
     relaxation_attempt_history_valid,
@@ -356,6 +356,14 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
         failures.append(f"algorithm_version no es {BACKEND_ALGORITHM_VERSION}")
     if report.get("success") is not True:
         failures.append("success no es true")
+    if type(report.get("restart_index")) is not int or report.get(
+        "restart_index"
+    ) != 0:
+        failures.append("restart_index no es el entero cero")
+    if type(report.get("restarts_used")) is not int or report.get(
+        "restarts_used"
+    ) != 0:
+        failures.append("restarts_used no es el entero cero")
 
     initialization = report.get("initialization")
     initial_metrics = (
@@ -364,6 +372,9 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
         else None
     )
     initializer_by_strategy = {
+        "deterministic_global_layers_maxrect": (
+            "certified_zero_contact_global_layers_maxrect"
+        ),
         "deterministic_maximal_empty_boxes_3d": (
             "certified_zero_contact_maximal_empty_boxes_3d"
         ),
@@ -401,7 +412,7 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
         != initializer_by_strategy.get(initialization_strategy)
     ):
         failures.append("el inicializador certificado cambió")
-    certificate_problems = maximal_empty_boxes_certificate_problems(
+    certificate_problems = certified_slot_portfolio_problems(
         initialization,
         particle_count=report.get("particle_count"),
         seed=report.get("seed"),
@@ -411,7 +422,7 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
         tolerance=report.get("tolerance"),
     )
     failures.extend(
-        f"certificado MEB 3D inválido: {problem}"
+        f"certificado del portafolio estructural 3D inválido: {problem}"
         for problem in certificate_problems
     )
 

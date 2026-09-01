@@ -1,3 +1,5 @@
+from itertools import permutations
+
 import numpy as np
 import pytest
 
@@ -51,6 +53,35 @@ _BOX_FACETS = (
 )
 
 
+def _certified_layer_exhaustion_report() -> dict[str, object]:
+    return {
+        "valid": False,
+        "reason": "global_layers_maxrect_exhausted",
+        "strategy": "deterministic_global_layers_maxrect",
+        "dimension": 3,
+        "seed": 41,
+        "box_lower": [0.0, 0.0, 0.0],
+        "box_upper": [3.0, 3.0, 3.0],
+        "slot_region_lower": [0.0, 0.0, 0.0],
+        "slot_region_upper": [3.0, 3.0, 3.0],
+        "separation": 0.0,
+        "tolerance": 1.0e-10,
+        "layer_axis": 1,
+        "corner_policy": "lower_xz_corner_with_height_slack_first_layer_candidate",
+        "global_dimension_priority": "descending_minimum_side_then_volume",
+        "particle_id": 2,
+        "rank": 2,
+        "particle_count": 2,
+        "layer_count": 1,
+        "used_layer_height": 1.0,
+        "remaining_layer_height": 2.0,
+        "remaining_free_rectangle_count": 1,
+        "placed_count": 1,
+        "minimum_requested_slot_volume": 2.0,
+        "occupied_slot_volume_before_failure": 1.0,
+    }
+
+
 def test_vertex_packing_is_deterministic_and_input_order_independent():
     requests = [
         IrregularSlotRequest("coarse", vertices=_box_vertices((2.4, 1.7, 1.2))),
@@ -71,16 +102,29 @@ def test_vertex_packing_is_deterministic_and_input_order_independent():
     assert not first.positions.flags.writeable
     assert not first.orientations.flags.writeable
     assert first.report["deterministic_ordering_by_particle_id"]
-    assert first.report["strategy"] == "deterministic_maximal_empty_boxes_3d"
-    assert first.report["maximal_empty_boxes_capacity_gate"] is True
+    assert first.report["strategy"] == "deterministic_global_layers_maxrect"
+    assert first.report["maxrect_capacity_gate"] is True
+    assert first.report["structural_attempt_count"] == 1
+    assert first.report["preceding_certified_layer_failure"] is None
 
 
-def test_public_route_uses_only_certified_maximal_empty_boxes(monkeypatch):
-    def reject_legacy(*args, **kwargs):
-        raise AssertionError("the production route invoked a legacy initializer")
+def test_public_route_uses_one_layer_attempt_and_no_meb_when_layers_succeed(
+    monkeypatch,
+):
+    original_layers = slot_module._pack_global_layers_maxrect
+    original_meb = slot_module._pack_maximal_empty_boxes
+    calls = {"layers": 0, "meb": 0}
 
-    monkeypatch.setattr(slot_module, "_pack_global_layers_maxrect", reject_legacy)
-    monkeypatch.setattr(slot_module, "_pack_concentrated_guillotine", reject_legacy)
+    def counted_layers(*args, **kwargs):
+        calls["layers"] += 1
+        return original_layers(*args, **kwargs)
+
+    def counted_meb(*args, **kwargs):
+        calls["meb"] += 1
+        return original_meb(*args, **kwargs)
+
+    monkeypatch.setattr(slot_module, "_pack_global_layers_maxrect", counted_layers)
+    monkeypatch.setattr(slot_module, "_pack_maximal_empty_boxes", counted_meb)
     result = pack_irregular_slots(
         [
             IrregularSlotRequest(
@@ -94,13 +138,23 @@ def test_public_route_uses_only_certified_maximal_empty_boxes(monkeypatch):
         41,
     )
 
-    assert result.report["strategy"] == "deterministic_maximal_empty_boxes_3d"
+    assert calls == {"layers": 1, "meb": 0}
+    assert not hasattr(slot_module, "_pack_concentrated_guillotine")
+    assert result.report["strategy"] == "deterministic_global_layers_maxrect"
+    assert result.report["portfolio_order"] == [
+        "deterministic_global_layers_maxrect",
+        "deterministic_maximal_empty_boxes_3d",
+    ]
+    assert result.report["structural_attempt_count"] == 1
     initialization = {
+        "strategy": result.report["strategy"],
         "placement_seed": 41,
+        "executed_restart_count": 0,
+        "structural_attempt_count": 1,
         "sat_separated_growth": None,
         "slot_capacity_gate": result.report,
     }
-    assert maximal_empty_boxes_certificate_problems(
+    assert slot_module.certified_slot_portfolio_problems(
         initialization,
         particle_count=1,
         seed=41,
@@ -109,6 +163,240 @@ def test_public_route_uses_only_certified_maximal_empty_boxes(monkeypatch):
         separation=0.0,
         tolerance=1.0e-10,
     ) == ()
+
+
+def test_public_route_runs_meb_once_only_after_certified_layer_exhaustion(
+    monkeypatch,
+):
+    original_meb = slot_module._pack_maximal_empty_boxes
+    calls = {"layers": 0, "meb": 0}
+    failure = _certified_layer_exhaustion_report()
+
+    def exhausted_layers(*args, **kwargs):
+        calls["layers"] += 1
+        raise IrregularSlotPackingError("exhausted", report=failure)
+
+    def counted_meb(*args, **kwargs):
+        calls["meb"] += 1
+        return original_meb(*args, **kwargs)
+
+    monkeypatch.setattr(slot_module, "_pack_global_layers_maxrect", exhausted_layers)
+    monkeypatch.setattr(slot_module, "_pack_maximal_empty_boxes", counted_meb)
+    requests = [
+        IrregularSlotRequest(
+            particle_id,
+            oriented_extents=(
+                OrientedExtent(np.eye(3), np.asarray((1.0, 1.0, 1.0))),
+            ),
+        )
+        for particle_id in (1, 2)
+    ]
+
+    result = pack_irregular_slots(requests, (3.0, 3.0, 3.0), 41)
+
+    assert calls == {"layers": 1, "meb": 1}
+    assert result.report["strategy"] == "deterministic_maximal_empty_boxes_3d"
+    assert result.report["structural_attempt_count"] == 2
+    assert result.report["preceding_certified_layer_failure"] == failure
+    initialization = {
+        "strategy": result.report["strategy"],
+        "placement_seed": 41,
+        "executed_restart_count": 0,
+        "structural_attempt_count": 2,
+        "sat_separated_growth": None,
+        "slot_capacity_gate": result.report,
+    }
+    assert slot_module.certified_slot_portfolio_problems(
+        initialization,
+        particle_count=2,
+        seed=41,
+        box_lower=[0.0, 0.0, 0.0],
+        box_upper=[3.0, 3.0, 3.0],
+        separation=0.0,
+        tolerance=1.0e-10,
+    ) == ()
+
+    for key, value in (
+        ("structural_attempt_count", True),
+        ("guillotine_attempt_count", 1),
+    ):
+        tampered_gate = dict(result.report)
+        tampered_gate[key] = value
+        tampered = dict(initialization)
+        if key == "structural_attempt_count":
+            tampered["structural_attempt_count"] = value
+        tampered["slot_capacity_gate"] = tampered_gate
+        assert slot_module.certified_slot_portfolio_problems(
+            tampered,
+            particle_count=2,
+            seed=41,
+            box_lower=[0.0, 0.0, 0.0],
+            box_upper=[3.0, 3.0, 3.0],
+            separation=0.0,
+            tolerance=1.0e-10,
+        )
+
+    for forbidden_token in (
+        "guillotine",
+        "restart",
+        "retry",
+        "rescue",
+        "fallback",
+        "pybullet",
+        "sqp",
+        "sat",
+    ):
+        tampered_gate = dict(result.report)
+        tampered_preceding = dict(failure)
+        forbidden_key = f"{forbidden_token}_attempt"
+        tampered_preceding["diagnostics"] = {
+            "history": [{forbidden_key: 1}]
+        }
+        tampered_gate["preceding_certified_layer_failure"] = tampered_preceding
+        tampered = dict(initialization)
+        tampered["slot_capacity_gate"] = tampered_gate
+        problems = slot_module.certified_slot_portfolio_problems(
+            tampered,
+            particle_count=2,
+            seed=41,
+            box_lower=[0.0, 0.0, 0.0],
+            box_upper=[3.0, 3.0, 3.0],
+            separation=0.0,
+            tolerance=1.0e-10,
+        )
+        expected_path = (
+            "slot_capacity_gate.preceding_certified_layer_failure."
+            f"diagnostics.history[0].{forbidden_key}"
+        )
+        assert any(expected_path in problem for problem in problems)
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_value"),
+    (
+        ("valid", True),
+        ("particle_count", 1),
+        ("rank", 1),
+        ("used_layer_height", 0.0),
+        ("minimum_requested_slot_volume", None),
+        ("occupied_slot_volume_before_failure", float("nan")),
+    ),
+)
+def test_public_route_rejects_false_layer_exhaustion_before_meb(
+    monkeypatch,
+    field,
+    invalid_value,
+):
+    failure = _certified_layer_exhaustion_report()
+    failure[field] = invalid_value
+    calls = {"meb": 0}
+
+    def false_exhaustion(*args, **kwargs):
+        raise IrregularSlotPackingError("false exhaustion", report=failure)
+
+    def counted_meb(*args, **kwargs):
+        calls["meb"] += 1
+        raise AssertionError("MEB must be unreachable")
+
+    monkeypatch.setattr(slot_module, "_pack_global_layers_maxrect", false_exhaustion)
+    monkeypatch.setattr(slot_module, "_pack_maximal_empty_boxes", counted_meb)
+    requests = [
+        IrregularSlotRequest(
+            particle_id,
+            oriented_extents=(
+                OrientedExtent(np.eye(3), np.asarray((1.0, 1.0, 1.0))),
+            ),
+        )
+        for particle_id in (1, 2)
+    ]
+
+    with pytest.raises(
+        IrregularSlotPackingError,
+        match="uncertified global layers/maxrect failure",
+    ):
+        pack_irregular_slots(requests, (3.0, 3.0, 3.0), 41)
+    assert calls["meb"] == 0
+
+
+def test_real_small_layer_exhaustion_transitions_once_to_meb(monkeypatch):
+    dimensions = (
+        (3.1, 3.15, 1.5),
+        (1.21, 2.37, 1.86),
+        (2.3, 2.44, 2.29),
+        (2.2, 2.62, 1.7),
+        (3.01, 2.41, 1.05),
+        (3.14, 2.34, 2.06),
+        (2.62, 2.36, 1.64),
+        (1.12, 3.09, 3.13),
+        (1.58, 1.35, 2.84),
+    )
+    requests = [
+        IrregularSlotRequest(
+            particle_id,
+            oriented_extents=tuple(
+                OrientedExtent(np.eye(3), np.asarray(extents))
+                for extents in sorted(set(permutations(lengths)))
+            ),
+        )
+        for particle_id, lengths in enumerate(dimensions)
+    ]
+    with pytest.raises(IrregularSlotPackingError) as caught:
+        slot_module._pack_global_layers_maxrect(requests, (5.0, 5.0, 5.0), 41)
+    failure = caught.value.report
+    assert slot_module.global_layers_maxrect_failure_problems(
+        failure,
+        particle_count=len(requests),
+        seed=41,
+        box_lower=[0.0, 0.0, 0.0],
+        box_upper=[5.0, 5.0, 5.0],
+        separation=0.0,
+        tolerance=1.0e-10,
+    ) == ()
+
+    original_meb = slot_module._pack_maximal_empty_boxes
+    calls = {"meb": 0}
+
+    def counted_meb(*args, **kwargs):
+        calls["meb"] += 1
+        return original_meb(*args, **kwargs)
+
+    monkeypatch.setattr(slot_module, "_pack_maximal_empty_boxes", counted_meb)
+    result = pack_irregular_slots(requests, (5.0, 5.0, 5.0), 41)
+
+    assert calls["meb"] == 1
+    assert result.report["strategy"] == "deterministic_maximal_empty_boxes_3d"
+    assert result.report["preceding_certified_layer_failure"] == failure
+
+
+def test_public_route_does_not_rescue_non_exhaustion_layer_errors(monkeypatch):
+    calls = {"meb": 0}
+
+    def invalid_layers(*args, **kwargs):
+        raise IrregularSlotPackingError(
+            "invalid", report={"valid": False, "reason": "particle_does_not_fit"}
+        )
+
+    def counted_meb(*args, **kwargs):
+        calls["meb"] += 1
+        raise AssertionError("MEB must be unreachable")
+
+    monkeypatch.setattr(slot_module, "_pack_global_layers_maxrect", invalid_layers)
+    monkeypatch.setattr(slot_module, "_pack_maximal_empty_boxes", counted_meb)
+
+    with pytest.raises(IrregularSlotPackingError, match="invalid"):
+        pack_irregular_slots(
+            [
+                IrregularSlotRequest(
+                    1,
+                    oriented_extents=(
+                        OrientedExtent(np.eye(3), np.ones(3)),
+                    ),
+                )
+            ],
+            (3.0, 3.0, 3.0),
+            41,
+        )
+    assert calls["meb"] == 0
 
 
 def test_maximal_empty_box_subtraction_updates_every_intersecting_box():

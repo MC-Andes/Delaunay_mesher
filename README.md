@@ -141,18 +141,26 @@ cuartiles de tamaño y octantes, ocupación y variación volumétrica de la mall
 
 `examples/external_campaign_3d_w100_pybullet_sqp_exact.json` configura el motor
 productivo alternativo. Antes de cualquier dinámica, la estrategia
+`deterministic_global_layers_maxrect` hace una única pasada de capas Y con
+MaxRects X-Z. Sólo si esa pasada termina con el diagnóstico certificado
+`global_layers_maxrect_exhausted`, una única pasada
 `deterministic_maximal_empty_boxes_3d` resta cada AABB orientada ampliada de
-todas las cajas vacías máximas que intersecta. Las cajas libres pueden
-solaparse y se podan si son degeneradas, duplicadas o están contenidas; no hay
-planos de corte irreversibles ni fallback de partición 3D. La ruta reutiliza
-las mismas geometrías, nunca escala ni penetra, y falla de forma cerrada si
-agota el espacio representado. La separación queda garantizada por
-construcción y las cuatro métricas deben ser exactamente nulas.
+todas las cajas vacías máximas que intersecta. Las cajas libres MEB pueden
+solaparse y se podan si son degeneradas, duplicadas o están contenidas. No hay
+guillotina, reinicios ni rescates aleatorios, PyBullet, SQP o crecimiento SAT.
+El reporte sella el orden del portafolio, la estrategia elegida, uno o dos
+intentos estructurales y, cuando gana MEB, el agotamiento previo de capas ligado
+al mismo caso y dominio. La separación queda garantizada por construcción y
+las cuatro métricas deben ser exactamente nulas.
+La matriz de siete canarios confirmó que capas resolvió cinco y MEB sólo los
+dos G1 densos, incluido `CA4_A2_G1_R01`, con cero ejecuciones guillotina. El
+artefacto causal `pure_layers_then_meb_seven_canaries_v1.json` tiene SHA-256
+`65800168bcbf37b5ff443a122727eb640b61ed6c5c65e631eb8c4471bb82ab8f`.
 Ese certificado se conserva: PyBullet y el worker QP se omiten, el terminador
 registra `already_separated` y SAT independiente decide la aceptación. Las rutas
 aisladas siguen configuradas y sondeadas para ligar el entorno, pero una etapa
 omitida conserva versiones ejecutadas en `null`. El backend registra este
-contrato observable como `pybullet_sqp_exact/5`.
+contrato observable como `pybullet_sqp_exact/6`.
 
 Este motor trabaja con cierre seguro: una campaña completa o reanudada exige
 una autorización válida de puerta E y métricas finales de contacto exactamente
@@ -250,10 +258,11 @@ No sirve para la campaña histórica ni acepta selecciones parciales, `--limit`,
 `--overwrite` o una salida distinta. El inicializador de producción no destruye
 un estado que ya demuestra cero contactos y cero paredes. Ordena
 determinísticamente las AABB orientadas, abre capas globales disjuntas en Y y
-mantiene dentro de cada capa el espacio libre máximo en X-Z. No existe fallback
-de crecimiento SAT: si esta construcción certificable falla, el caso termina
-explícitamente; no retorna al estado penetrado de ruido azul, no entra a
-PyBullet y no usa un cuboctaedro de emergencia.
+mantiene dentro de cada capa el espacio libre máximo en X-Z. Un agotamiento
+estructural de esa única pasada habilita exactamente una construcción MEB
+global; cualquier otro fallo termina el caso. No existe fallback de crecimiento
+SAT, guillotina o reinicio: el flujo no retorna al estado penetrado de ruido
+azul, no entra a PyBullet y no usa un cuboctaedro de emergencia.
 Los poliedros 3D nuevos usan `compact_chamfered_cube`: siguen siendo convexos e
 irregulares, con 6–10 caras, pero la puerta limita la inflación OBB/volumen a
 media `1.55` y máximo `2.0`. El valor histórico `random_halfspaces` permanece

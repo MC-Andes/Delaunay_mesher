@@ -42,7 +42,7 @@ def _production_mapping(*, dimension: int = 3) -> dict[str, object]:
 def _valid_terminal_report() -> dict[str, object]:
     report: dict[str, object] = {
         "backend": "pybullet_sqp_exact",
-        "algorithm_version": "pybullet_sqp_exact/5",
+        "algorithm_version": "pybullet_sqp_exact/6",
         "success": True,
         "particle_count": 1,
         "requested_count": 1,
@@ -52,16 +52,28 @@ def _valid_terminal_report() -> dict[str, object]:
         "box_upper": [20.0, 20.0, 20.0],
         "clearance": 0.0,
         "tolerance": 1.0e-9,
+        "restart_index": 0,
+        "restarts_used": 0,
         "pipeline": {
-            "initializer": "certified_zero_contact_maximal_empty_boxes_3d",
+            "initializer": "certified_zero_contact_global_layers_maxrect",
         },
         "initialization": {
-            "strategy": "deterministic_maximal_empty_boxes_3d",
+            "strategy": "deterministic_global_layers_maxrect",
             "placement_seed": 77,
+            "executed_restart_count": 0,
+            "structural_attempt_count": 1,
             "sat_separated_growth": None,
             "slot_capacity_gate": {
                 "valid": True,
-                "strategy": "deterministic_maximal_empty_boxes_3d",
+                "strategy": "deterministic_global_layers_maxrect",
+                "portfolio_order": [
+                    "deterministic_global_layers_maxrect",
+                    "deterministic_maximal_empty_boxes_3d",
+                ],
+                "portfolio_policy": "one_global_layers_maxrect_then_one_maximal_empty_boxes_only_after_certified_layer_exhaustion",
+                "selected_strategy": "deterministic_global_layers_maxrect",
+                "structural_attempt_count": 1,
+                "preceding_certified_layer_failure": None,
                 "dimension": 3,
                 "particle_count": 1,
                 "seed": 77,
@@ -71,19 +83,15 @@ def _valid_terminal_report() -> dict[str, object]:
                 "slot_region_upper": [20.0, 20.0, 20.0],
                 "separation": 0.0,
                 "tolerance": 1.0e-9,
+                "generated_orientation_candidate_count": 24,
                 "aabb_inside_container": True,
                 "aabb_pairwise_interior_disjoint": True,
                 "deterministic_ordering_by_particle_id": True,
-                "maximal_empty_boxes_capacity_gate": True,
-                "free_boxes_may_overlap": True,
-                "free_space_rule": "subtract_each_slot_from_all_intersecting_free_boxes_then_prune_contained",
-                "particle_order": "descending_minimum_oriented_slot_volume_then_longest_then_shortest",
-                "fit_score": "best_short_side_then_free_volume_waste_then_middle_and_long_residual",
-                "orientation_subset": "six_proper_axis_permutations_for_vertices_or_all_precomputed_extents",
-                "remaining_free_box_count": 1,
-                "maximum_free_box_count": 1,
-                "maximum_boxes_intersected_by_one_slot": 1,
-                "cumulative_free_box_intersections": 1,
+                "maxrect_capacity_gate": True,
+                "layer_count": 1,
+                "layer_axis": 1,
+                "corner_policy": "lower_xz_corner_with_height_slack_first_layer_candidate",
+                "global_dimension_priority": "descending_minimum_side_then_volume",
                 "certified_pairwise_aabb_separation": 0.0,
                 "certified_wall_clearance": 0.0,
             },
@@ -394,7 +402,7 @@ def test_production_terminal_report_rejects_invalid_slot_certificate(
     else:
         target[path[-1]] = value
 
-    with pytest.raises(ValidationError, match="certificado MEB 3D"):
+    with pytest.raises(ValidationError, match="portafolio estructural 3D"):
         cli_module._validate_pybullet_sqp_exact_report(report)
 
 

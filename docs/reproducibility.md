@@ -79,16 +79,17 @@ máximo `<=2.0`. `random_halfspaces` permanece como valor histórico
 predeterminado y no se cambia silenciosamente.
 
 El backend no entrega a PyBullet una población penetrada ni una población ya
-resuelta. La estrategia `deterministic_maximal_empty_boxes_3d` ordena
-determinísticamente las AABB orientadas y mantiene cajas vacías máximas que
-pueden solaparse. Cada slot se resta de todas las cajas que intersecta; luego se
-eliminan cajas degeneradas, duplicadas o contenidas. Así no se imponen planos
+resuelta. Ejecuta una sola pasada `deterministic_global_layers_maxrect`; sólo su
+agotamiento estructural certificado habilita una sola pasada
+`deterministic_maximal_empty_boxes_3d`. MEB mantiene cajas vacías máximas que
+pueden solaparse: cada slot se resta de todas las cajas que intersecta y luego
+se eliminan cajas degeneradas, duplicadas o contenidas. Así no se imponen planos
 de corte irreversibles y la ausencia de intersecciones AABB es una propiedad de
 la construcción, no el resultado de tantear escalas. No existen fallbacks
-productivos de capas, guillotina o `sat_separated_growth`: un agotamiento MEB
-cierra el caso. El reporte conserva la estrategia, la regla de espacio libre,
-el orden y score sellados, las cuatro métricas iniciales exactamente nulas y la
-omisión verificable de los workers que ya no pueden mejorar ese estado.
+productivos de guillotina, reinicio o `sat_separated_growth`. El reporte conserva
+el orden del portafolio, su ganador, uno o dos intentos estructurales y el fallo
+previo de capas cuando gana MEB, además de las cuatro métricas iniciales nulas y
+la omisión verificable de los workers que ya no pueden mejorar ese estado.
 
 Este cambio altera deliberadamente las geometrías obtenidas con semillas
 anteriores en los flujos de generación directa. Para reproducir evidencia

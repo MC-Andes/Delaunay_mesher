@@ -26,14 +26,6 @@ from .base import box_bounds as _normalize_box_bounds
 
 
 _EPS = 64.0 * np.finfo(float).eps
-_MINIMUM_USEFUL_FREE_SPAN = 5.0
-_GUILLOTINE_CHOICE_NAMESPACES = (
-    "irregular_slot_choice",
-    *(
-        f"irregular_slot_choice_retry_{restart_index}"
-        for restart_index in range(1, 7)
-    ),
-)
 _MEB_STRATEGY = "deterministic_maximal_empty_boxes_3d"
 _MEB_FREE_SPACE_RULE = (
     "subtract_each_slot_from_all_intersecting_free_boxes_then_prune_contained"
@@ -47,8 +39,27 @@ _MEB_FIT_SCORE = (
 _MEB_ORIENTATION_SUBSET = (
     "six_proper_axis_permutations_for_vertices_or_all_precomputed_extents"
 )
+_GLOBAL_LAYERS_STRATEGY = "deterministic_global_layers_maxrect"
+_CERTIFIED_PORTFOLIO_ORDER = (
+    _GLOBAL_LAYERS_STRATEGY,
+    _MEB_STRATEGY,
+)
+_CERTIFIED_PORTFOLIO_POLICY = (
+    "one_global_layers_maxrect_then_one_maximal_empty_boxes_only_after_"
+    "certified_layer_exhaustion"
+)
 _GLOBAL_LAYER_CORNER_POLICY = (
     "lower_xz_corner_with_height_slack_first_layer_candidate"
+)
+_FORBIDDEN_SLOT_GATE_RESCUE_KEY_TOKENS = (
+    "guillotine",
+    "restart",
+    "retry",
+    "rescue",
+    "fallback",
+    "pybullet",
+    "sqp",
+    "sat",
 )
 
 
@@ -351,6 +362,40 @@ def _reported_vector3(value: object) -> np.ndarray | None:
     return result
 
 
+def _forbidden_slot_gate_rescue_paths(gate: Mapping[object, object]) -> tuple[str, ...]:
+    """Localiza claves de rescate en cualquier nivel del reporte del gate."""
+
+    paths: list[str] = []
+    visited: set[int] = set()
+
+    def visit(value: object, path: str) -> None:
+        if isinstance(value, Mapping):
+            identity = id(value)
+            if identity in visited:
+                return
+            visited.add(identity)
+            for key, nested in value.items():
+                key_text = str(key)
+                nested_path = f"{path}.{key_text}"
+                if any(
+                    token in key_text.lower()
+                    for token in _FORBIDDEN_SLOT_GATE_RESCUE_KEY_TOKENS
+                ):
+                    paths.append(nested_path)
+                visit(nested, nested_path)
+            return
+        if isinstance(value, (list, tuple)):
+            identity = id(value)
+            if identity in visited:
+                return
+            visited.add(identity)
+            for index, nested in enumerate(value):
+                visit(nested, f"{path}[{index}]")
+
+    visit(gate, "slot_capacity_gate")
+    return tuple(sorted(set(paths)))
+
+
 def maximal_empty_boxes_certificate_problems(
     initialization: object,
     *,
@@ -500,7 +545,7 @@ def global_layers_maxrect_certificate_problems(
     separation: object,
     tolerance: object,
 ) -> tuple[str, ...]:
-    """Devuelve divergencias de cualquiera de las dos rutas globales de slots.
+    """Devuelve divergencias del certificado exitoso de capas/MaxRects.
 
     El llamador proporciona los campos homólogos del reporte superior. La
     función no confía en literales aislados: liga identidad, dominio, región
@@ -557,11 +602,7 @@ def global_layers_maxrect_certificate_problems(
     if gate.get("valid") is not True:
         problems.append("slot_capacity_gate.valid is not true")
     strategy = gate.get("strategy")
-    if strategy not in {
-        "deterministic_global_layers_maxrect",
-        "deterministic_concentrated_guillotine",
-        "deterministic_concentrated_guillotine_restarts",
-    }:
+    if strategy != _GLOBAL_LAYERS_STRATEGY:
         problems.append("slot_capacity_gate.strategy changed")
     if gate.get("dimension") != 3:
         problems.append("slot_capacity_gate.dimension is not 3")
@@ -618,7 +659,7 @@ def global_layers_maxrect_certificate_problems(
     ):
         if not expected_separation_valid or gate.get(name) != float(separation):
             problems.append(f"slot_capacity_gate.{name} differs")
-    if strategy == "deterministic_global_layers_maxrect":
+    if strategy == _GLOBAL_LAYERS_STRATEGY:
         if gate.get("maxrect_capacity_gate") is not True:
             problems.append("slot_capacity_gate.maxrect_capacity_gate is not true")
         layer_count = gate.get("layer_count")
@@ -632,78 +673,363 @@ def global_layers_maxrect_certificate_problems(
             problems.append("slot_capacity_gate.layer_axis is not 1")
         if gate.get("corner_policy") != _GLOBAL_LAYER_CORNER_POLICY:
             problems.append("slot_capacity_gate.corner_policy changed")
-    elif strategy in {
-        "deterministic_concentrated_guillotine",
-        "deterministic_concentrated_guillotine_restarts",
-    }:
-        if gate.get("guillotine_capacity_gate") is not True:
-            problems.append("slot_capacity_gate.guillotine_capacity_gate is not true")
-        if gate.get("minimum_useful_free_span") != _MINIMUM_USEFUL_FREE_SPAN:
-            problems.append("slot_capacity_gate.minimum_useful_free_span differs")
-        if gate.get("split_policy") != (
-            "minimum_dead_volume_then_maximum_volume_concentration"
+        if gate.get("global_dimension_priority") != (
+            "descending_minimum_side_then_volume"
         ):
-            problems.append("slot_capacity_gate.split_policy changed")
-        primary = gate.get("global_layers_maxrect_attempt")
-        if not (
-            isinstance(primary, Mapping)
-            and primary.get("valid") is False
-            and primary.get("reason") == "global_layers_maxrect_exhausted"
-        ):
-            problems.append("global_layers_maxrect_attempt is not a certified failure")
-        attempts = gate.get("concentrated_guillotine_attempts")
-        expected_attempt_count = gate.get("guillotine_attempt_count")
-        restarts_used = gate.get("restarts_used")
+            problems.append("slot_capacity_gate.global_dimension_priority changed")
+    return tuple(problems)
+
+
+def global_layers_maxrect_failure_problems(
+    report: object,
+    *,
+    particle_count: object,
+    seed: object,
+    box_lower: object,
+    box_upper: object,
+    separation: object,
+    tolerance: object,
+) -> tuple[str, ...]:
+    """Valida el agotamiento estructural que habilita la única pasada MEB."""
+
+    if not isinstance(report, Mapping):
+        return ("preceding certified layer failure is missing",)
+
+    problems: list[str] = []
+    expected_count_valid = (
+        isinstance(particle_count, (int, np.integer))
+        and not isinstance(particle_count, bool)
+        and int(particle_count) > 0
+    )
+    expected_seed_valid = isinstance(seed, (int, np.integer)) and not isinstance(
+        seed, bool
+    )
+    expected_lower = _reported_vector3(box_lower)
+    expected_upper = _reported_vector3(box_upper)
+    expected_bounds_valid = bool(
+        expected_lower is not None
+        and expected_upper is not None
+        and np.all(expected_upper > expected_lower)
+    )
+    separation_valid = (
+        isinstance(separation, (int, float, np.number))
+        and not isinstance(separation, bool)
+        and math.isfinite(float(separation))
+        and float(separation) >= 0.0
+    )
+    tolerance_valid = (
+        isinstance(tolerance, (int, float, np.number))
+        and not isinstance(tolerance, bool)
+        and math.isfinite(float(tolerance))
+        and float(tolerance) >= 0.0
+    )
+    if not expected_count_valid:
+        problems.append("top-level particle_count is invalid")
+    if not expected_seed_valid:
+        problems.append("top-level seed is invalid")
+    if not expected_bounds_valid:
+        problems.append("top-level box bounds are invalid")
+    if not separation_valid:
+        problems.append("top-level separation is invalid")
+    if not tolerance_valid:
+        problems.append("top-level tolerance is invalid")
+
+    separation_number = float(separation) if separation_valid else None
+    tolerance_number = float(tolerance) if tolerance_valid else None
+    expected_slot_lower = (
+        None
+        if not expected_bounds_valid or separation_number is None
+        else expected_lower + 0.5 * separation_number
+    )
+    expected_slot_upper = (
+        None
+        if not expected_bounds_valid or separation_number is None
+        else expected_upper - 0.5 * separation_number
+    )
+    report_lower = _reported_vector3(report.get("box_lower"))
+    report_upper = _reported_vector3(report.get("box_upper"))
+    report_slot_lower = _reported_vector3(report.get("slot_region_lower"))
+    report_slot_upper = _reported_vector3(report.get("slot_region_upper"))
+    report_count = report.get("particle_count")
+    report_seed = report.get("seed")
+    for condition, message in (
+        (report.get("valid") is False, "preceding layer failure valid is not false"),
+        (
+            report.get("reason") == "global_layers_maxrect_exhausted",
+            "preceding layer failure reason changed",
+        ),
+        (
+            report.get("strategy") == _GLOBAL_LAYERS_STRATEGY,
+            "preceding layer failure strategy changed",
+        ),
+        (report.get("dimension") == 3, "preceding layer failure dimension changed"),
+        (
+            expected_count_valid
+            and isinstance(report_count, (int, np.integer))
+            and not isinstance(report_count, bool)
+            and int(report_count) == int(particle_count),
+            "preceding layer failure particle_count differs",
+        ),
+        (
+            expected_seed_valid
+            and isinstance(report_seed, (int, np.integer))
+            and not isinstance(report_seed, bool)
+            and int(report_seed) == int(seed),
+            "preceding layer failure seed differs",
+        ),
+        (
+            expected_bounds_valid
+            and report_lower is not None
+            and np.array_equal(report_lower, expected_lower),
+            "preceding layer failure box_lower differs",
+        ),
+        (
+            expected_bounds_valid
+            and report_upper is not None
+            and np.array_equal(report_upper, expected_upper),
+            "preceding layer failure box_upper differs",
+        ),
+        (
+            expected_slot_lower is not None
+            and report_slot_lower is not None
+            and np.array_equal(report_slot_lower, expected_slot_lower),
+            "preceding layer failure slot_region_lower differs",
+        ),
+        (
+            expected_slot_upper is not None
+            and report_slot_upper is not None
+            and np.array_equal(report_slot_upper, expected_slot_upper),
+            "preceding layer failure slot_region_upper differs",
+        ),
+        (
+            separation_number is not None
+            and report.get("separation") == separation_number,
+            "preceding layer failure separation differs",
+        ),
+        (
+            tolerance_number is not None
+            and report.get("tolerance") == tolerance_number,
+            "preceding layer failure tolerance differs",
+        ),
+        (report.get("layer_axis") == 1, "preceding layer failure axis changed"),
+        (
+            report.get("corner_policy") == _GLOBAL_LAYER_CORNER_POLICY,
+            "preceding layer failure corner policy changed",
+        ),
+        (
+            report.get("global_dimension_priority")
+            == "descending_minimum_side_then_volume",
+            "preceding layer failure global dimension priority changed",
+        ),
+        (
+            isinstance(report.get("particle_id"), (int, str, np.integer))
+            and not isinstance(report.get("particle_id"), bool),
+            "preceding layer failure particle_id is invalid",
+        ),
+    ):
+        if not condition:
+            problems.append(message)
+
+    integer_values: dict[str, int] = {}
+    for name in (
+        "rank",
+        "placed_count",
+        "layer_count",
+        "remaining_free_rectangle_count",
+    ):
+        value = report.get(name)
+        minimum = 1 if name in {"rank", "layer_count"} else 0
         if (
-            not isinstance(attempts, list)
-            or not attempts
-            or isinstance(expected_attempt_count, bool)
-            or not isinstance(expected_attempt_count, (int, np.integer))
-            or int(expected_attempt_count) != len(attempts)
-            or isinstance(restarts_used, bool)
-            or not isinstance(restarts_used, (int, np.integer))
-            or int(restarts_used) != len(attempts) - 1
+            isinstance(value, bool)
+            or not isinstance(value, (int, np.integer))
+            or int(value) < minimum
         ):
-            problems.append("concentrated guillotine attempt history is invalid")
+            problems.append(f"preceding layer failure {name} is invalid")
         else:
-            expected_namespaces = _GUILLOTINE_CHOICE_NAMESPACES[: len(attempts)]
-            observed_namespaces = tuple(
-                attempt.get("choice_namespace")
-                if isinstance(attempt, Mapping)
-                else None
-                for attempt in attempts
+            integer_values[name] = int(value)
+    rank = integer_values.get("rank")
+    placed_count = integer_values.get("placed_count")
+    layer_count = integer_values.get("layer_count")
+    if rank is not None and placed_count is not None and rank != placed_count + 1:
+        problems.append("preceding layer failure rank/placed_count differ")
+    if expected_count_valid and rank is not None and rank > int(particle_count):
+        problems.append("preceding layer failure rank exceeds particle_count")
+    if (
+        expected_count_valid
+        and placed_count is not None
+        and placed_count >= int(particle_count)
+    ):
+        problems.append("preceding layer failure placed_count is not partial")
+    if (
+        layer_count is not None
+        and placed_count is not None
+        and layer_count > placed_count
+    ):
+        problems.append("preceding layer failure layer_count exceeds placed_count")
+
+    used_height = report.get("used_layer_height")
+    remaining_height = report.get("remaining_layer_height")
+    expected_height = (
+        None
+        if expected_slot_lower is None or expected_slot_upper is None
+        else float(expected_slot_upper[1] - expected_slot_lower[1])
+    )
+    height_tolerance = (
+        max(tolerance_number, _EPS * max(1.0, expected_height))
+        if tolerance_number is not None and expected_height is not None
+        else _EPS
+    )
+    if (
+        isinstance(used_height, bool)
+        or not isinstance(used_height, (int, float, np.number))
+        or not math.isfinite(float(used_height))
+        or float(used_height) <= 0.0
+        or isinstance(remaining_height, bool)
+        or not isinstance(remaining_height, (int, float, np.number))
+        or not math.isfinite(float(remaining_height))
+        or float(remaining_height) < 0.0
+        or expected_height is None
+        or not math.isclose(
+            float(used_height) + float(remaining_height),
+            expected_height,
+            rel_tol=0.0,
+            abs_tol=height_tolerance,
+        )
+    ):
+        problems.append("preceding layer failure height accounting is invalid")
+
+    slot_region_volume = (
+        None
+        if expected_slot_lower is None or expected_slot_upper is None
+        else math.prod(float(value) for value in expected_slot_upper - expected_slot_lower)
+    )
+    minimum_volume = report.get("minimum_requested_slot_volume")
+    occupied_volume = report.get("occupied_slot_volume_before_failure")
+    for name, value, strictly_positive in (
+        ("minimum_requested_slot_volume", minimum_volume, True),
+        ("occupied_slot_volume_before_failure", occupied_volume, True),
+    ):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float, np.number))
+            or not math.isfinite(float(value))
+            or (float(value) <= 0.0 if strictly_positive else float(value) < 0.0)
+            or slot_region_volume is None
+            or float(value) > slot_region_volume + height_tolerance
+        ):
+            problems.append(f"preceding layer failure {name} is invalid")
+    return tuple(problems)
+
+
+def certified_slot_portfolio_problems(
+    initialization: object,
+    *,
+    particle_count: object,
+    seed: object,
+    box_lower: object,
+    box_upper: object,
+    separation: object,
+    tolerance: object,
+) -> tuple[str, ...]:
+    """Valida la ruta productiva acotada y el certificado de su ganador.
+
+    El portafolio tiene exactamente dos miembros y nunca los reintenta. MEB es
+    autorizable sólo si el reporte conserva el agotamiento estructural de la
+    única pasada precedente por capas/MaxRects, ligado al mismo caso y dominio.
+    """
+
+    if not isinstance(initialization, Mapping):
+        return ("initialization is not a mapping",)
+    gate = initialization.get("slot_capacity_gate")
+    if not isinstance(gate, Mapping):
+        return ("slot_capacity_gate is missing or is not a mapping",)
+
+    problems: list[str] = []
+    strategy = gate.get("strategy")
+    if initialization.get("strategy") != strategy:
+        problems.append("initialization strategy differs from slot capacity gate")
+    if gate.get("portfolio_order") != list(_CERTIFIED_PORTFOLIO_ORDER):
+        problems.append("slot_capacity_gate.portfolio_order changed")
+    if gate.get("portfolio_policy") != _CERTIFIED_PORTFOLIO_POLICY:
+        problems.append("slot_capacity_gate.portfolio_policy changed")
+    if gate.get("selected_strategy") != strategy:
+        problems.append("slot_capacity_gate.selected_strategy differs")
+    if gate.get("generated_orientation_candidate_count") != 24:
+        problems.append(
+            "slot_capacity_gate.generated_orientation_candidate_count is not 24"
+        )
+
+    attempt_count = gate.get("structural_attempt_count")
+    if initialization.get("structural_attempt_count") != attempt_count:
+        problems.append("initialization structural_attempt_count differs")
+    executed_restarts = initialization.get("executed_restart_count")
+    if (
+        isinstance(executed_restarts, bool)
+        or not isinstance(executed_restarts, (int, np.integer))
+        or int(executed_restarts) != 0
+    ):
+        problems.append("initialization executed_restart_count is not zero")
+    forbidden_gate_paths = _forbidden_slot_gate_rescue_paths(gate)
+    if forbidden_gate_paths:
+        problems.append(
+            "slot_capacity_gate contains forbidden rescue keys: "
+            + ", ".join(forbidden_gate_paths)
+        )
+    preceding = gate.get("preceding_certified_layer_failure")
+    if strategy == _GLOBAL_LAYERS_STRATEGY:
+        if (
+            isinstance(attempt_count, bool)
+            or not isinstance(attempt_count, (int, np.integer))
+            or int(attempt_count) != 1
+        ):
+            problems.append("slot_capacity_gate.structural_attempt_count is not 1")
+        if preceding is not None:
+            problems.append("successful layer route has a preceding failure")
+        problems.extend(
+            global_layers_maxrect_certificate_problems(
+                initialization,
+                particle_count=particle_count,
+                seed=seed,
+                box_lower=box_lower,
+                box_upper=box_upper,
+                separation=separation,
+                tolerance=tolerance,
             )
-            if observed_namespaces != expected_namespaces:
-                problems.append("concentrated guillotine namespaces changed")
-            for index, attempt in enumerate(attempts[:-1]):
-                if not (
-                    isinstance(attempt, Mapping)
-                    and attempt.get("valid") is False
-                    and attempt.get("reason")
-                    == "concentrated_guillotine_exhausted"
-                    and attempt.get("restart_index") == index
-                ):
-                    problems.append(
-                        "concentrated guillotine failure history is invalid"
-                    )
-                    break
-            final_attempt = attempts[-1]
-            if not (
-                isinstance(final_attempt, Mapping)
-                and final_attempt.get("valid") is True
-                and final_attempt.get("restart_index") == len(attempts) - 1
-                and final_attempt.get("placed_count") == particle_count
-            ):
-                problems.append("concentrated guillotine final attempt is invalid")
-            expected_strategy = (
-                "deterministic_concentrated_guillotine"
-                if len(attempts) == 1
-                else "deterministic_concentrated_guillotine_restarts"
-            )
-            if strategy != expected_strategy:
-                problems.append("concentrated guillotine strategy/restarts differ")
-            if gate.get("choice_namespace") != expected_namespaces[-1]:
-                problems.append("concentrated guillotine winning namespace changed")
+        )
+        return tuple(problems)
+
+    if strategy != _MEB_STRATEGY:
+        problems.append("slot_capacity_gate.strategy is not approved")
+        return tuple(problems)
+
+    if (
+        isinstance(attempt_count, bool)
+        or not isinstance(attempt_count, (int, np.integer))
+        or int(attempt_count) != 2
+    ):
+        problems.append("slot_capacity_gate.structural_attempt_count is not 2")
+    problems.extend(
+        maximal_empty_boxes_certificate_problems(
+            initialization,
+            particle_count=particle_count,
+            seed=seed,
+            box_lower=box_lower,
+            box_upper=box_upper,
+            separation=separation,
+            tolerance=tolerance,
+        )
+    )
+    problems.extend(
+        global_layers_maxrect_failure_problems(
+            preceding,
+            particle_count=particle_count,
+            seed=seed,
+            box_lower=box_lower,
+            box_upper=box_upper,
+            separation=separation,
+            tolerance=tolerance,
+        )
+    )
     return tuple(problems)
 
 
@@ -869,166 +1195,6 @@ def oriented_extents_from_vertices(
     while len(result) < candidate_count:
         result.append(_extent_for_orientation(request.vertices, _random_rotation(rng)))
     return tuple(result)
-
-
-def _split_box(
-    free_box: _FreeBox,
-    slot_lengths: np.ndarray,
-    order: tuple[int, int, int],
-    corner: tuple[int, int, int],
-    tolerance: float,
-) -> tuple[np.ndarray, np.ndarray, tuple[_FreeBox, ...]]:
-    slot_lower = np.where(np.asarray(corner, dtype=bool), free_box.upper - slot_lengths, free_box.lower)
-    slot_upper = slot_lower + slot_lengths
-    children: list[_FreeBox] = []
-    processed: set[int] = set()
-    for axis in order:
-        child_lower = np.array(free_box.lower, copy=True)
-        child_upper = np.array(free_box.upper, copy=True)
-        if corner[axis]:
-            child_upper[axis] = slot_lower[axis]
-        else:
-            child_lower[axis] = slot_upper[axis]
-        for previous in processed:
-            child_lower[previous] = slot_lower[previous]
-            child_upper[previous] = slot_upper[previous]
-        processed.add(axis)
-        if child_upper[axis] - child_lower[axis] > tolerance:
-            children.append(_FreeBox(child_lower, child_upper))
-    return slot_lower, slot_upper, tuple(children)
-
-
-def _candidate_score(
-    free_box: _FreeBox,
-    slot_lengths: np.ndarray,
-    order: tuple[int, int, int],
-    corner: tuple[int, int, int],
-    tolerance: float,
-    orientation_priority: int,
-    free_index: int,
-) -> tuple[float, ...]:
-    _, _, children = _split_box(free_box, slot_lengths, order, corner, tolerance)
-    unusable_volume = math.fsum(
-        child.volume
-        for child in children
-        if float(np.min(child.lengths)) < _MINIMUM_USEFUL_FREE_SPAN
-    )
-    concentration = math.fsum(child.volume * child.volume for child in children)
-    largest_child = max((child.volume for child in children), default=0.0)
-    return (
-        free_box.volume,
-        math.prod(float(value) for value in slot_lengths),
-        unusable_volume,
-        -concentration,
-        -largest_child,
-        float(orientation_priority),
-        float(free_index),
-        float(order[0]),
-        float(order[1]),
-        float(order[2]),
-    )
-
-
-_SlotChoice = tuple[
-    tuple[float, ...],
-    int,
-    int,
-    tuple[int, int, int],
-    np.ndarray,
-]
-
-
-def _select_slot_candidate(
-    free_boxes: Sequence[_FreeBox],
-    candidates: Sequence[OrientedExtent],
-    *,
-    separation: float,
-    corner: tuple[int, int, int],
-    tolerance: float,
-    priorities: np.ndarray,
-) -> _SlotChoice | None:
-    """Selecciona exactamente el mínimo del score sin evaluar sufijos perdedores.
-
-    ``_candidate_score`` es lexicográfico: primero compara el volumen de la
-    caja libre y después el volumen del slot. Por tanto, ningún criterio de
-    partición ni desempate posterior puede hacer ganar una pareja cuyo prefijo sea mayor.
-    Se conserva la expresión original del score para los finalistas y el orden
-    original de caja, orientación y permutación dentro de cada grupo empatado.
-    """
-
-    if not free_boxes or not candidates:
-        return None
-
-    slot_lengths_by_orientation = tuple(
-        candidate.extents + separation for candidate in candidates
-    )
-    slot_lengths_matrix = np.asarray(slot_lengths_by_orientation, dtype=float)
-    slot_volumes = tuple(
-        math.prod(float(value) for value in slot_lengths)
-        for slot_lengths in slot_lengths_by_orientation
-    )
-    free_records = tuple(
-        (free_box.lengths, free_box.volume) for free_box in free_boxes
-    )
-    ordered_free_indices = sorted(
-        range(len(free_boxes)),
-        key=lambda index: (free_records[index][1], index),
-    )
-
-    finalists: list[tuple[int, int]] = []
-    cursor = 0
-    while cursor < len(ordered_free_indices):
-        group_start = cursor
-        group_volume = free_records[ordered_free_indices[cursor]][1]
-        while (
-            cursor < len(ordered_free_indices)
-            and free_records[ordered_free_indices[cursor]][1] == group_volume
-        ):
-            cursor += 1
-
-        minimum_slot_volume: float | None = None
-        group_finalists: list[tuple[int, int]] = []
-        for free_index in ordered_free_indices[group_start:cursor]:
-            free_lengths = free_records[free_index][0]
-            fitting = np.flatnonzero(
-                np.all(slot_lengths_matrix <= free_lengths, axis=1)
-            )
-            for raw_orientation_index in fitting:
-                orientation_index = int(raw_orientation_index)
-                slot_volume = slot_volumes[orientation_index]
-                if minimum_slot_volume is None or slot_volume < minimum_slot_volume:
-                    minimum_slot_volume = slot_volume
-                    group_finalists = [(free_index, orientation_index)]
-                elif slot_volume == minimum_slot_volume:
-                    group_finalists.append((free_index, orientation_index))
-        if group_finalists:
-            finalists = group_finalists
-            break
-
-    best: _SlotChoice | None = None
-    for free_index, orientation_index in finalists:
-        free_box = free_boxes[free_index]
-        slot_lengths = slot_lengths_by_orientation[orientation_index]
-        for order in permutations(range(3)):
-            score = _candidate_score(
-                free_box,
-                slot_lengths,
-                order,
-                corner,
-                tolerance,
-                int(priorities[orientation_index]),
-                free_index,
-            )
-            selected = (
-                score,
-                free_index,
-                orientation_index,
-                order,
-                slot_lengths,
-            )
-            if best is None or selected[0] < best[0]:
-                best = selected
-    return best
 
 
 def _rectangle_key(rectangle: _FreeRectangle) -> tuple[float, float, float, float]:
@@ -1411,223 +1577,6 @@ def _select_new_layer_candidate(
     return best[1], best[2]
 
 
-def _pack_concentrated_guillotine(
-    *,
-    requests: Sequence[IrregularSlotRequest],
-    candidate_map: Mapping[str, tuple[OrientedExtent, ...]],
-    box_lower: np.ndarray,
-    box_upper: np.ndarray,
-    lengths: np.ndarray,
-    separation: float,
-    tolerance: float,
-    orientation_candidates: int,
-    minimum_slot_volumes: Mapping[str, float],
-    minimum_requested_volume: float,
-    box_volume: float,
-    slot_region_lower: np.ndarray,
-    slot_region_upper: np.ndarray,
-    primary_failure: Mapping[str, Any],
-    seed: int,
-    restart_index: int = 0,
-    previous_attempts: tuple[Mapping[str, Any], ...] = (),
-) -> IrregularSlotPackingResult:
-    """Segunda partición all-slot para gradaciones muy polidispersas.
-
-    La ruta de capas es especialmente eficaz para los casos G4 densos. En la
-    gradación G1, sin embargo, una capa alta puede inmovilizar volumen XZ que
-    los granos pequeños sí podrían usar. Este reintento sigue siendo una
-    partición exacta de cajas libres 3D: penaliza restos demasiado delgados y,
-    entre cortes igualmente utilizables, concentra el volumen en pocos hijos.
-    No mueve ni escala geometrías y no acepta ningún solape AABB.
-    """
-
-    minimum_slot_longest = {
-        _stable_id_key(request.particle_id): min(
-            float(np.max(candidate.extents + separation))
-            for candidate in candidate_map[_stable_id_key(request.particle_id)]
-        )
-        for request in requests
-    }
-    ranked = sorted(
-        requests,
-        key=lambda item: (
-            -minimum_slot_volumes[_stable_id_key(item.particle_id)],
-            -minimum_slot_longest[_stable_id_key(item.particle_id)],
-            _stable_id_key(item.particle_id),
-        ),
-    )
-    free_boxes = [
-        _FreeBox(
-            np.array(slot_region_lower, copy=True),
-            np.array(slot_region_upper, copy=True),
-        )
-    ]
-    placements: list[IrregularSlotPlacement] = []
-    occupied_aabb_volume = 0.0
-    occupied_slot_volume = 0.0
-    coordinate_scale = max(
-        1.0,
-        float(np.max(np.abs(box_lower))),
-        float(np.max(np.abs(box_upper))),
-    )
-    coordinate_roundoff_tolerance = _EPS * coordinate_scale
-    split_tolerance = max(float(tolerance), coordinate_roundoff_tolerance)
-    half_separation = 0.5 * float(separation)
-
-    choice_namespace = _GUILLOTINE_CHOICE_NAMESPACES[restart_index]
-    for rank, request in enumerate(ranked, start=1):
-        key = _stable_id_key(request.particle_id)
-        candidates = candidate_map[key]
-        choice_rng = np.random.default_rng(
-            _subseed(int(seed), choice_namespace, request.particle_id)
-        )
-        priority_order = choice_rng.permutation(len(candidates))
-        priorities = np.empty(len(candidates), dtype=int)
-        priorities[priority_order] = np.arange(len(candidates))
-        corner = tuple(int(value) for value in choice_rng.integers(0, 2, size=3))
-        best = _select_slot_candidate(
-            free_boxes,
-            candidates,
-            separation=separation,
-            corner=corner,
-            tolerance=split_tolerance,
-            priorities=priorities,
-        )
-        if best is None:
-            fallback_failure = {
-                "valid": False,
-                "reason": "concentrated_guillotine_exhausted",
-                "choice_namespace": choice_namespace,
-                "restart_index": restart_index,
-                "particle_id": request.particle_id,
-                "rank": rank,
-                "particle_count": len(ranked),
-                "remaining_free_box_count": len(free_boxes),
-                "placed_count": len(placements),
-                "minimum_requested_slot_volume": minimum_requested_volume,
-                "occupied_slot_volume_before_failure": occupied_slot_volume,
-            }
-            failed_attempts = (*previous_attempts, fallback_failure)
-            next_restart_index = restart_index + 1
-            if next_restart_index < len(_GUILLOTINE_CHOICE_NAMESPACES):
-                return _pack_concentrated_guillotine(
-                    requests=requests,
-                    candidate_map=candidate_map,
-                    box_lower=box_lower,
-                    box_upper=box_upper,
-                    lengths=lengths,
-                    separation=separation,
-                    tolerance=tolerance,
-                    orientation_candidates=orientation_candidates,
-                    minimum_slot_volumes=minimum_slot_volumes,
-                    minimum_requested_volume=minimum_requested_volume,
-                    box_volume=box_volume,
-                    slot_region_lower=slot_region_lower,
-                    slot_region_upper=slot_region_upper,
-                    primary_failure=primary_failure,
-                    seed=seed,
-                    restart_index=next_restart_index,
-                    previous_attempts=failed_attempts,
-                )
-            combined = dict(primary_failure)
-            combined["concentrated_guillotine_attempts"] = [
-                dict(attempt) for attempt in failed_attempts
-            ]
-            raise IrregularSlotPackingError(
-                "global layers/maxrect and all bounded concentrated guillotine "
-                f"attempts exhausted at restart {restart_index}, rank {rank}",
-                report=combined,
-            )
-        _, free_index, orientation_index, order, slot_lengths = best
-        free_box = free_boxes.pop(free_index)
-        slot_lower, slot_upper, children = _split_box(
-            free_box,
-            slot_lengths,
-            order,
-            corner,
-            split_tolerance,
-        )
-        free_boxes.extend(children)
-        candidate = candidates[orientation_index]
-        slot_center = (slot_lower + slot_upper) / 2.0
-        placements.append(
-            IrregularSlotPlacement(
-                particle_id=request.particle_id,
-                translation=slot_center - candidate.center_offset,
-                orientation=candidate.orientation,
-                aabb_lower=slot_lower + half_separation,
-                aabb_upper=slot_upper - half_separation,
-                slot_lower=slot_lower,
-                slot_upper=slot_upper,
-                orientation_index=orientation_index,
-            )
-        )
-        occupied_aabb_volume += math.prod(
-            float(value) for value in candidate.extents
-        )
-        occupied_slot_volume += math.prod(float(value) for value in slot_lengths)
-
-    placements.sort(key=lambda item: _stable_id_key(item.particle_id))
-    successful_attempt = {
-        "valid": True,
-        "choice_namespace": choice_namespace,
-        "restart_index": restart_index,
-        "placed_count": len(placements),
-    }
-    attempt_history = (*previous_attempts, successful_attempt)
-    return IrregularSlotPackingResult(
-        tuple(placements),
-        {
-            "valid": True,
-            "strategy": (
-                "deterministic_concentrated_guillotine"
-                if restart_index == 0
-                else "deterministic_concentrated_guillotine_restarts"
-            ),
-            "dimension": 3,
-            "particle_count": len(placements),
-            "seed": int(seed),
-            "box": lengths.tolist(),
-            "box_lower": box_lower.tolist(),
-            "box_upper": box_upper.tolist(),
-            "box_volume": box_volume,
-            "slot_region_lower": slot_region_lower.tolist(),
-            "slot_region_upper": slot_region_upper.tolist(),
-            "slot_region_volume": math.prod(
-                float(value) for value in slot_region_upper - slot_region_lower
-            ),
-            "separation": float(separation),
-            "tolerance": float(tolerance),
-            "coordinate_roundoff_tolerance": coordinate_roundoff_tolerance,
-            "free_space_pruning_tolerance": split_tolerance,
-            "generated_orientation_candidate_count": int(orientation_candidates),
-            "occupied_aabb_volume": occupied_aabb_volume,
-            "occupied_aabb_fraction": occupied_aabb_volume / box_volume,
-            "occupied_slot_volume": occupied_slot_volume,
-            "occupied_slot_fraction": occupied_slot_volume / box_volume,
-            "minimum_requested_slot_volume": minimum_requested_volume,
-            "minimum_requested_slot_fraction": minimum_requested_volume / box_volume,
-            "remaining_free_box_count": len(free_boxes),
-            "choice_namespace": choice_namespace,
-            "guillotine_attempt_count": len(attempt_history),
-            "restarts_used": restart_index,
-            "concentrated_guillotine_attempts": [
-                dict(attempt) for attempt in attempt_history
-            ],
-            "aabb_inside_container": True,
-            "aabb_pairwise_interior_disjoint": True,
-            "certified_pairwise_aabb_separation": float(separation),
-            "certified_wall_clearance": float(separation),
-            "deterministic_ordering_by_particle_id": True,
-            "global_dimension_priority": "descending_minimum_volume_then_longest_side",
-            "minimum_useful_free_span": _MINIMUM_USEFUL_FREE_SPAN,
-            "split_policy": "minimum_dead_volume_then_maximum_volume_concentration",
-            "guillotine_capacity_gate": True,
-            "global_layers_maxrect_attempt": dict(primary_failure),
-        },
-    )
-
-
 def _pack_global_layers_maxrect(
     particles: Sequence[object],
     box: object,
@@ -1818,6 +1767,20 @@ def _pack_global_layers_maxrect(
             primary_failure = {
                 "valid": False,
                 "reason": "global_layers_maxrect_exhausted",
+                "strategy": _GLOBAL_LAYERS_STRATEGY,
+                "dimension": 3,
+                "seed": int(seed),
+                "box_lower": box_lower.tolist(),
+                "box_upper": box_upper.tolist(),
+                "slot_region_lower": slot_region_lower.tolist(),
+                "slot_region_upper": slot_region_upper.tolist(),
+                "separation": float(separation),
+                "tolerance": float(tolerance),
+                "layer_axis": 1,
+                "corner_policy": _GLOBAL_LAYER_CORNER_POLICY,
+                "global_dimension_priority": (
+                    "descending_minimum_side_then_volume"
+                ),
                 "particle_id": request.particle_id,
                 "rank": rank,
                 "particle_count": len(ranked),
@@ -1833,22 +1796,9 @@ def _pack_global_layers_maxrect(
                 "minimum_requested_slot_volume": minimum_requested_volume,
                 "occupied_slot_volume_before_failure": occupied_slot_volume,
             }
-            return _pack_concentrated_guillotine(
-                requests=requests,
-                candidate_map=candidate_map,
-                box_lower=box_lower,
-                box_upper=box_upper,
-                lengths=lengths,
-                separation=float(separation),
-                tolerance=float(tolerance),
-                orientation_candidates=orientation_candidates,
-                minimum_slot_volumes=minimum_slot_volumes,
-                minimum_requested_volume=minimum_requested_volume,
-                box_volume=box_volume,
-                slot_region_lower=slot_region_lower,
-                slot_region_upper=slot_region_upper,
-                primary_failure=primary_failure,
-                seed=int(seed),
+            raise IrregularSlotPackingError(
+                f"global layers/maxrect exhausted at rank {rank}",
+                report=primary_failure,
             )
         (
             _,
@@ -1903,7 +1853,7 @@ def _pack_global_layers_maxrect(
     )
     report = {
         "valid": True,
-        "strategy": "deterministic_global_layers_maxrect",
+        "strategy": _GLOBAL_LAYERS_STRATEGY,
         "dimension": 3,
         "particle_count": len(placements),
         "seed": int(seed),
@@ -2226,21 +2176,87 @@ def pack_irregular_slots(
     tolerance: float = 1.0e-10,
     orientation_candidates: int = 24,
 ) -> IrregularSlotPackingResult:
-    """Construye directamente un certificado global MEB sin contactos.
+    """Ejecuta una vez cada miembro necesario del portafolio certificado.
 
-    El punto de entrada productivo no ejecuta capas, particiones guillotina,
-    reinicios ni un solver de rescate. Si la representación MEB se agota, el
-    fallo estructural se propaga inmediatamente con su reporte certificado.
+    La pasada de capas/MaxRects es siempre la primera y puede resolver el caso
+    sin construir MEB. Sólo su agotamiento estructural explícito habilita una
+    única pasada MEB. Ninguna otra excepción, estrategia o reintento abre una
+    ruta alternativa.
     """
 
-    return _pack_maximal_empty_boxes(
-        particles,
-        box,
-        seed,
-        separation=separation,
-        tolerance=tolerance,
-        orientation_candidates=orientation_candidates,
+    try:
+        result = _pack_global_layers_maxrect(
+            particles,
+            box,
+            seed,
+            separation=separation,
+            tolerance=tolerance,
+            orientation_candidates=orientation_candidates,
+        )
+    except IrregularSlotPackingError as layer_error:
+        layer_failure = dict(layer_error.report)
+        expected_lower, expected_upper = _box_bounds(box)
+        layer_failure_problems = global_layers_maxrect_failure_problems(
+            layer_failure,
+            particle_count=len(particles),
+            seed=seed,
+            box_lower=expected_lower,
+            box_upper=expected_upper,
+            separation=separation,
+            tolerance=tolerance,
+        )
+        if layer_failure_problems:
+            if layer_failure.get("reason") != "global_layers_maxrect_exhausted":
+                raise
+            detail = "; ".join(layer_failure_problems)
+            raise IrregularSlotPackingError(
+                f"uncertified global layers/maxrect failure: {detail}",
+                report=layer_failure,
+            ) from layer_error
+        try:
+            result = _pack_maximal_empty_boxes(
+                particles,
+                box,
+                seed,
+                separation=separation,
+                tolerance=tolerance,
+                orientation_candidates=orientation_candidates,
+            )
+        except IrregularSlotPackingError as meb_error:
+            failure = dict(meb_error.report)
+            failure.update(
+                {
+                    "portfolio_order": list(_CERTIFIED_PORTFOLIO_ORDER),
+                    "portfolio_policy": _CERTIFIED_PORTFOLIO_POLICY,
+                    "selected_strategy": _MEB_STRATEGY,
+                    "structural_attempt_count": 2,
+                    "preceding_certified_layer_failure": layer_failure,
+                }
+            )
+            raise IrregularSlotPackingError(str(meb_error), report=failure) from meb_error
+        report = dict(result.report)
+        report.update(
+            {
+                "portfolio_order": list(_CERTIFIED_PORTFOLIO_ORDER),
+                "portfolio_policy": _CERTIFIED_PORTFOLIO_POLICY,
+                "selected_strategy": _MEB_STRATEGY,
+                "structural_attempt_count": 2,
+                "preceding_certified_layer_failure": layer_failure,
+            }
+        )
+        return IrregularSlotPackingResult(result.placements, report)
+
+    report = dict(result.report)
+    report.update(
+        {
+            "portfolio_order": list(_CERTIFIED_PORTFOLIO_ORDER),
+            "portfolio_policy": _CERTIFIED_PORTFOLIO_POLICY,
+            "selected_strategy": _GLOBAL_LAYERS_STRATEGY,
+            "structural_attempt_count": 1,
+            "preceding_certified_layer_failure": None,
+        }
     )
+    return IrregularSlotPackingResult(result.placements, report)
 
 
 __all__ = [
@@ -2249,6 +2265,8 @@ __all__ = [
     "IrregularSlotPlacement",
     "IrregularSlotRequest",
     "OrientedExtent",
+    "certified_slot_portfolio_problems",
+    "global_layers_maxrect_failure_problems",
     "maximal_empty_boxes_certificate_problems",
     "global_layers_maxrect_certificate_problems",
     "oriented_extents_from_vertices",

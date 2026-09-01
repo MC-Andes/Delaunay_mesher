@@ -34,7 +34,7 @@ from .irregular_campaign import (
     PRODUCTION_CONFIG_SHA256,
 )
 from .packing.gate_e_summary import probe_production_worker_environments
-from .packing.irregular_slot_packing import maximal_empty_boxes_certificate_problems
+from .packing.irregular_slot_packing import certified_slot_portfolio_problems
 from .packing.pybullet_sqp_exact import BACKEND_ALGORITHM_VERSION
 from .packing.scale_relaxation import RELAXED_UNIFORM_SCALE
 from .packing.sqp_exact_finish import (
@@ -456,8 +456,18 @@ def _validate_solver_provenance(
         placement.get("algorithm_version") == BACKEND_ALGORITHM_VERSION,
         f"backend algorithm version changed in {case_id}",
     )
+    _require(
+        type(placement.get("restart_index")) is int
+        and placement.get("restart_index") == 0
+        and type(placement.get("restarts_used")) is int
+        and placement.get("restarts_used") == 0,
+        f"structural initializer restarts are not zero in {case_id}",
+    )
     initialization = placement.get("initialization")
     initializer_by_strategy = {
+        "deterministic_global_layers_maxrect": (
+            "certified_zero_contact_global_layers_maxrect"
+        ),
         "deterministic_maximal_empty_boxes_3d": (
             "certified_zero_contact_maximal_empty_boxes_3d"
         ),
@@ -495,7 +505,7 @@ def _validate_solver_provenance(
         == initializer_by_strategy.get(initialization_strategy),
         f"certified initializer provenance changed in {case_id}",
     )
-    certificate_problems = maximal_empty_boxes_certificate_problems(
+    certificate_problems = certified_slot_portfolio_problems(
         initialization,
         particle_count=placement.get("particle_count"),
         seed=placement.get("seed"),
@@ -506,7 +516,7 @@ def _validate_solver_provenance(
     )
     _require(
         not certificate_problems,
-        f"maximal-empty-box certificate changed in {case_id}: "
+        f"certified structural portfolio changed in {case_id}: "
         + "; ".join(certificate_problems),
     )
     _require(

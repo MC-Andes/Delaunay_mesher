@@ -27,13 +27,14 @@ embargo, la campaña completa encontró un segundo contraejemplo: sus capas
 MaxRects fallaron en `CA4_A2_G1_R01` por fragmentación aunque sobraba 16,595
 veces el volumen AABB mínimo pendiente.
 
-El backend vigente `/5` generaliza esa idea con
-`deterministic_maximal_empty_boxes_3d`. Cada slot se resta de todas las cajas
-libres que intersecta y se podan cajas degeneradas, duplicadas o contenidas.
-Las cajas libres pueden solaparse, por lo que no conservan planos de corte
-históricos. Esta es la única ruta productiva: no se ejecutan capas, guillotina,
-reinicios, PyBullet ni SQP como rescate. Si MEB se agota, el caso falla de forma
-cerrada con un reporte estructural.
+El backend vigente `/6` conserva primero la pasada barata y certificable
+`deterministic_global_layers_maxrect`. Sólo ante su agotamiento estructural
+ejecuta una vez `deterministic_maximal_empty_boxes_3d`, donde cada slot se resta
+de todas las cajas libres que intersecta y se podan cajas degeneradas,
+duplicadas o contenidas. Las cajas libres pueden solaparse, por lo que no
+conservan planos de corte históricos. No se ejecutan guillotina, reinicios,
+PyBullet ni SQP como rescate. Si ambas construcciones se agotan, el caso falla
+de forma cerrada con los dos reportes estructurales.
 
 Esa corrección reveló dos problemas del primer inicializador guillotina. Primero,
 puntuaba exhaustivamente seis cortes para cada terna
@@ -570,8 +571,8 @@ el residual del grafo y no en una lista fija de escalas.
 
 La ruta productiva resultante conserva el generador y endurece el certificado:
 
-1. Construye una población separada mediante cajas vacías máximas 3D
-   solapantes; elimina las rutas productivas de capas, guillotina y
+1. Intenta una vez capas/MaxRects y, sólo tras su agotamiento certificado, una
+   vez cajas vacías máximas 3D solapantes; elimina guillotina, reinicios y
    `sat_separated_growth`.
 2. Ordena partículas por volumen mínimo orientado, longitud mayor, longitud
    menor e identificador numérico; el score MEB minimiza lado residual corto,
@@ -645,7 +646,7 @@ SHA-256
 La separación rígida de partículas pequeñas también se descartó: requería
 227,4847 mm de altura en un dominio de 200 mm.
 
-## Evidencia estructural MEB `/5`
+## Evidencia estructural MEB `/5` (historia de puerta fallida)
 
 El mismo export exacto se resolvió sin cambiar formas, escala ni tolerancias:
 
@@ -660,6 +661,35 @@ ni contacto SAT. La prueba integrada en el controller productivo Python 3.12
 dio `2 passed, 5 deselected in 88.18s` y máximo de memoria 101.712 KB. El
 reporte del prototipo es
 `/home/useche/delaunay_scratch/ca4_a2_g1_structural_kxecRowX/meb_output/maximal_empty_boxes_prototype_report.json`.
+
+La ruta MEB única de `/5` cerró el contraejemplo G1, pero no pasó a ser una
+campaña autorizable: imponía el costo de la representación MEB también a los
+casos que capas/MaxRects ya resolvía directamente. Esa evidencia se conserva
+como diagnóstico, no como puerta vigente.
+
+## Portafolio estructural acotado `/6`
+
+La corrección productiva es un portafolio fijo, no una búsqueda de parámetros:
+
+1. una única pasada `deterministic_global_layers_maxrect`;
+2. sólo si termina con `global_layers_maxrect_exhausted`, una única pasada
+   `deterministic_maximal_empty_boxes_3d`;
+3. cualquier otro fallo cierra el caso, sin guillotina, reinicios, crecimiento
+   SAT, PyBullet o SQP de rescate.
+
+En los siete canarios, capas resolvió cinco casos y MEB sólo los dos G1 densos
+`CA4_A1_G1_R02` y `CA4_A2_G1_R01`. Los siete aprobaron contención, cero solapes,
+preservación rígida y determinismo; la ejecución guillotina fue cero. El reporte
+causal `pure_layers_then_meb_seven_canaries_v1.json` tiene SHA-256
+`65800168bcbf37b5ff443a122727eb640b61ed6c5c65e631eb8c4471bb82ab8f`.
+La matriz final independiente 7/7, incluidas las repeticiones deterministas, es
+`/home/useche/delaunay_scratch/meb_policy_matrix_20260901T_new/portfolio_matrix.json`,
+SHA-256 `3290fe703f08493509d9de5a0b4eed5a4a232c8bb0ff75f5d067f3c12e4ede97`.
+
+El certificado `/6` liga al mismo caso el orden del portafolio, la estrategia
+elegida, el conteo estructural exacto (uno o dos), 24 orientaciones candidatas,
+cero reinicios y, cuando gana MEB, el fallo de capas con su rango, partículas
+colocadas, altura usada/restante, dominio y tolerancias.
 
 Antes de una nueva campaña corresponde:
 

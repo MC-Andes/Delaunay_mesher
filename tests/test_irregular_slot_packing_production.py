@@ -53,23 +53,23 @@ def _pose_digest(result) -> str:
     (
         (
             "CA1_A2_G1_R01",
-            "deterministic_maximal_empty_boxes_3d",
-            False,
+            "deterministic_global_layers_maxrect",
+            True,
         ),
         (
             "CA2_A2_G2_R01",
-            "deterministic_maximal_empty_boxes_3d",
-            False,
+            "deterministic_global_layers_maxrect",
+            True,
         ),
         (
             "CA3_A2_G3_R02",
-            "deterministic_maximal_empty_boxes_3d",
-            False,
+            "deterministic_global_layers_maxrect",
+            True,
         ),
         (
             "CA4_A1_G1_R02",
             "deterministic_maximal_empty_boxes_3d",
-            False,
+            True,
         ),
         (
             "CA4_A2_G1_R01",
@@ -78,13 +78,13 @@ def _pose_digest(result) -> str:
         ),
         (
             "CA4_A2_G4_R01",
-            "deterministic_maximal_empty_boxes_3d",
+            "deterministic_global_layers_maxrect",
             True,
         ),
         (
             "CA4_A3_G4_R03",
-            "deterministic_maximal_empty_boxes_3d",
-            False,
+            "deterministic_global_layers_maxrect",
+            True,
         ),
     ),
 )
