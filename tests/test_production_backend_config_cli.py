@@ -42,7 +42,7 @@ def _production_mapping(*, dimension: int = 3) -> dict[str, object]:
 def _valid_terminal_report() -> dict[str, object]:
     report: dict[str, object] = {
         "backend": "pybullet_sqp_exact",
-        "algorithm_version": "pybullet_sqp_exact/4",
+        "algorithm_version": "pybullet_sqp_exact/5",
         "success": True,
         "particle_count": 1,
         "requested_count": 1,
@@ -53,15 +53,15 @@ def _valid_terminal_report() -> dict[str, object]:
         "clearance": 0.0,
         "tolerance": 1.0e-9,
         "pipeline": {
-            "initializer": "certified_zero_contact_global_layers_maxrect",
+            "initializer": "certified_zero_contact_maximal_empty_boxes_3d",
         },
         "initialization": {
-            "strategy": "deterministic_global_layers_maxrect",
+            "strategy": "deterministic_maximal_empty_boxes_3d",
             "placement_seed": 77,
             "sat_separated_growth": None,
             "slot_capacity_gate": {
                 "valid": True,
-                "strategy": "deterministic_global_layers_maxrect",
+                "strategy": "deterministic_maximal_empty_boxes_3d",
                 "dimension": 3,
                 "particle_count": 1,
                 "seed": 77,
@@ -74,11 +74,18 @@ def _valid_terminal_report() -> dict[str, object]:
                 "aabb_inside_container": True,
                 "aabb_pairwise_interior_disjoint": True,
                 "deterministic_ordering_by_particle_id": True,
-                "maxrect_capacity_gate": True,
+                "maximal_empty_boxes_capacity_gate": True,
+                "free_boxes_may_overlap": True,
+                "free_space_rule": "subtract_each_slot_from_all_intersecting_free_boxes_then_prune_contained",
+                "particle_order": "descending_minimum_oriented_slot_volume_then_longest_then_shortest",
+                "fit_score": "best_short_side_then_free_volume_waste_then_middle_and_long_residual",
+                "orientation_subset": "six_proper_axis_permutations_for_vertices_or_all_precomputed_extents",
+                "remaining_free_box_count": 1,
+                "maximum_free_box_count": 1,
+                "maximum_boxes_intersected_by_one_slot": 1,
+                "cumulative_free_box_intersections": 1,
                 "certified_pairwise_aabb_separation": 0.0,
                 "certified_wall_clearance": 0.0,
-                "layer_count": 1,
-                "layer_axis": 1,
             },
             "initial_state_exactly_separated": True,
             "initial_metrics": {
@@ -387,7 +394,7 @@ def test_production_terminal_report_rejects_invalid_slot_certificate(
     else:
         target[path[-1]] = value
 
-    with pytest.raises(ValidationError, match="certificado global de slots"):
+    with pytest.raises(ValidationError, match="certificado MEB 3D"):
         cli_module._validate_pybullet_sqp_exact_report(report)
 
 

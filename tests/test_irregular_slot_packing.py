@@ -1,14 +1,12 @@
-from itertools import permutations
-
 import numpy as np
 import pytest
 
 from external_postprocess.packing import irregular_slot_packing as slot_module
 from external_postprocess.packing.irregular_slot_packing import (
-    global_layers_maxrect_certificate_problems,
     IrregularSlotPackingError,
     IrregularSlotRequest,
     OrientedExtent,
+    maximal_empty_boxes_certificate_problems,
     oriented_extents_from_vertices,
     pack_irregular_slots,
 )
@@ -43,53 +41,6 @@ def _snapshot(result):
     ]
 
 
-def _reference_slot_choice(
-    free_boxes,
-    candidates,
-    *,
-    separation,
-    corner,
-    tolerance,
-    priorities,
-):
-    """Implementación exhaustiva previa usada como oráculo de equivalencia."""
-
-    best = None
-    for free_index, free_box in enumerate(free_boxes):
-        for orientation_index, candidate in enumerate(candidates):
-            slot_lengths = candidate.extents + separation
-            if np.any(slot_lengths > free_box.lengths):
-                continue
-            for order in permutations(range(3)):
-                score = slot_module._candidate_score(
-                    free_box,
-                    slot_lengths,
-                    order,
-                    corner,
-                    tolerance,
-                    int(priorities[orientation_index]),
-                    free_index,
-                )
-                selected = (
-                    score,
-                    free_index,
-                    orientation_index,
-                    order,
-                    slot_lengths,
-                )
-                if best is None or selected[0] < best[0]:
-                    best = selected
-    return best
-
-
-def _assert_same_choice(actual, expected):
-    assert (actual is None) == (expected is None)
-    if actual is None:
-        return
-    assert actual[:4] == expected[:4]
-    assert np.array_equal(actual[4], expected[4])
-
-
 _BOX_FACETS = (
     (0, 1, 3, 2),
     (4, 6, 7, 5),
@@ -120,123 +71,74 @@ def test_vertex_packing_is_deterministic_and_input_order_independent():
     assert not first.positions.flags.writeable
     assert not first.orientations.flags.writeable
     assert first.report["deterministic_ordering_by_particle_id"]
-    assert first.report["strategy"] == "deterministic_global_layers_maxrect"
+    assert first.report["strategy"] == "deterministic_maximal_empty_boxes_3d"
+    assert first.report["maximal_empty_boxes_capacity_gate"] is True
 
 
-def test_prefix_pruned_selection_matches_exhaustive_reference_on_random_states():
-    rng = np.random.default_rng(90731)
-    for trial in range(80):
-        free_boxes = []
-        for _ in range(int(rng.integers(1, 13))):
-            lower = rng.uniform(-4.0, 4.0, size=3)
-            lengths = rng.uniform(0.25, 9.0, size=3)
-            free_boxes.append(slot_module._FreeBox(lower, lower + lengths))
-        candidates = tuple(
-            OrientedExtent(np.eye(3), rng.uniform(0.2, 8.0, size=3))
-            for _ in range(int(rng.integers(1, 9)))
-        )
-        priorities = np.empty(len(candidates), dtype=int)
-        priorities[rng.permutation(len(candidates))] = np.arange(len(candidates))
-        kwargs = {
-            "separation": (0.0, 0.05, 0.2)[trial % 3],
-            "corner": tuple(int(value) for value in rng.integers(0, 2, size=3)),
-            "tolerance": (0.0, 1.0e-10, 0.15)[trial % 3],
-            "priorities": priorities,
-        }
+def test_public_route_uses_only_certified_maximal_empty_boxes(monkeypatch):
+    def reject_legacy(*args, **kwargs):
+        raise AssertionError("the production route invoked a legacy initializer")
 
-        actual = slot_module._select_slot_candidate(
-            free_boxes, candidates, **kwargs
-        )
-        expected = _reference_slot_choice(free_boxes, candidates, **kwargs)
-
-        _assert_same_choice(actual, expected)
-
-
-@pytest.mark.parametrize(
-    ("free_lengths", "candidate_lengths", "priorities", "tolerance"),
-    [
-        # Dos cajas de igual volumen y slots permutados de igual volumen fuerzan
-        # todos los desempates posteriores del score lexicográfico.
-        (
-            ((4.0, 4.0, 4.0), (8.0, 4.0, 2.0), (10.0, 10.0, 10.0)),
-            ((3.5, 3.0, 1.0), (3.0, 3.5, 1.0), (5.0, 2.0, 2.0)),
-            (2, 0, 1),
-            1.0e-10,
-        ),
-        # Los hijos residuales están exactamente en el umbral que decide si
-        # participan en sliver_score.
-        (
-            ((3.0, 2.0, 1.0), (2.0, 3.0, 1.0)),
-            ((3.0, 1.0, 1.0), (2.0, 2.0, 1.0)),
-            (1, 0),
-            1.0,
-        ),
-        # Ninguna orientación cabe: ambas implementaciones deben fallar igual.
-        (
-            ((1.0, 1.0, 1.0), (0.5, 2.0, 0.5)),
-            ((2.0, 2.0, 2.0), (3.0, 1.0, 3.0)),
-            (0, 1),
-            0.0,
-        ),
-    ],
-)
-def test_prefix_pruned_selection_preserves_adversarial_ties(
-    free_lengths, candidate_lengths, priorities, tolerance
-):
-    free_boxes = [
-        slot_module._FreeBox(np.zeros(3), np.asarray(lengths, dtype=float))
-        for lengths in free_lengths
-    ]
-    candidates = tuple(
-        OrientedExtent(np.eye(3), np.asarray(lengths, dtype=float))
-        for lengths in candidate_lengths
+    monkeypatch.setattr(slot_module, "_pack_global_layers_maxrect", reject_legacy)
+    monkeypatch.setattr(slot_module, "_pack_concentrated_guillotine", reject_legacy)
+    result = pack_irregular_slots(
+        [
+            IrregularSlotRequest(
+                1,
+                oriented_extents=(
+                    OrientedExtent(np.eye(3), np.asarray((1.0, 1.0, 1.0))),
+                ),
+            )
+        ],
+        (3.0, 3.0, 3.0),
+        41,
     )
-    kwargs = {
-        "separation": 0.0,
-        "corner": (1, 0, 1),
-        "tolerance": tolerance,
-        "priorities": np.asarray(priorities, dtype=int),
+
+    assert result.report["strategy"] == "deterministic_maximal_empty_boxes_3d"
+    initialization = {
+        "placement_seed": 41,
+        "sat_separated_growth": None,
+        "slot_capacity_gate": result.report,
     }
+    assert maximal_empty_boxes_certificate_problems(
+        initialization,
+        particle_count=1,
+        seed=41,
+        box_lower=[0.0, 0.0, 0.0],
+        box_upper=[3.0, 3.0, 3.0],
+        separation=0.0,
+        tolerance=1.0e-10,
+    ) == ()
 
-    actual = slot_module._select_slot_candidate(free_boxes, candidates, **kwargs)
-    expected = _reference_slot_choice(free_boxes, candidates, **kwargs)
 
-    _assert_same_choice(actual, expected)
-
-
-def test_prefix_pruned_packing_is_bitwise_equal_to_exhaustive_reference(monkeypatch):
-    requests = [
-        IrregularSlotRequest(
-            particle_id,
-            vertices=_box_vertices(lengths, offset=offset),
-            facets=_BOX_FACETS,
-        )
-        for particle_id, lengths, offset in (
-            (8, (2.4, 1.7, 1.2), (0.4, -0.2, 0.1)),
-            (3, (1.8, 1.1, 1.4), (-0.3, 0.1, 0.2)),
-            (11, (1.2, 1.5, 0.9), (0.2, 0.3, -0.15)),
-            (1, (1.1, 1.2, 1.7), (-0.1, -0.25, 0.3)),
-        )
+def test_maximal_empty_box_subtraction_updates_every_intersecting_box():
+    free_boxes = [
+        slot_module._FreeBox(np.zeros(3), np.full(3, 4.0)),
+        slot_module._FreeBox(np.ones(3), np.full(3, 5.0)),
     ]
-    optimized = pack_irregular_slots(
-        requests,
-        (9.0, 8.0, 7.0),
-        8127,
-        separation=0.2,
-        orientation_candidates=16,
-    )
-    monkeypatch.setattr(slot_module, "_select_slot_candidate", _reference_slot_choice)
+    slot_lower = np.full(3, 2.0)
+    slot_upper = np.full(3, 3.0)
 
-    exhaustive = pack_irregular_slots(
-        requests,
-        (9.0, 8.0, 7.0),
-        8127,
-        separation=0.2,
-        orientation_candidates=16,
+    remaining, intersected = slot_module._subtract_slot_from_all_free_boxes(
+        free_boxes,
+        slot_lower,
+        slot_upper,
+        tolerance=1.0e-12,
+        remaining_component_minimum=None,
     )
 
-    assert _snapshot(optimized) == _snapshot(exhaustive)
-    assert optimized.report == exhaustive.report
+    assert intersected == 2
+    assert remaining
+    for free_box in remaining:
+        intersection_lower = np.maximum(free_box.lower, slot_lower)
+        intersection_upper = np.minimum(free_box.upper, slot_upper)
+        assert np.any(intersection_upper <= intersection_lower)
+    for index, free_box in enumerate(remaining):
+        for other in remaining[index + 1 :]:
+            assert not (
+                np.all(free_box.lower >= other.lower)
+                and np.all(free_box.upper <= other.upper)
+            )
 
 
 def test_transformed_vertices_match_certified_aabb_inside_disjoint_slots():
@@ -247,7 +149,7 @@ def test_transformed_vertices_match_certified_aabb_inside_disjoint_slots():
         3: _box_vertices((1.3, 1.8, 0.8), offset=(0.2, 0.3, -0.15)),
         4: _box_vertices((1.1, 1.2, 1.7), offset=(-0.1, -0.25, 0.3)),
     }
-    result = pack_irregular_slots(
+    result = slot_module._pack_maximal_empty_boxes(
         [
             IrregularSlotRequest(particle_id, vertices=vertices)
             for particle_id, vertices in vertices_by_id.items()
@@ -281,7 +183,7 @@ def test_transformed_vertices_match_certified_aabb_inside_disjoint_slots():
     assert result.report["certified_wall_clearance"] == separation
 
 
-def test_global_layers_maxrect_exhaustively_certifies_many_slots():
+def test_maximal_empty_boxes_exhaustively_certifies_many_slots():
     requests = [
         IrregularSlotRequest(
             particle_id,
@@ -302,12 +204,13 @@ def test_global_layers_maxrect_exhaustively_certifies_many_slots():
     ]
     separation = 0.05
 
-    result = pack_irregular_slots(
+    result = slot_module._pack_maximal_empty_boxes(
         requests, (6.0, 8.0, 6.0), 781, separation=separation
     )
 
     assert len(result.placements) == len(requests)
-    assert result.report["layer_count"] > 1
+    assert result.report["maximal_empty_boxes_capacity_gate"] is True
+    assert result.report["maximum_free_box_count"] > 1
     for index, first in enumerate(result.placements):
         assert np.all(first.aabb_lower >= separation)
         assert np.all(
@@ -322,7 +225,29 @@ def test_global_layers_maxrect_exhaustively_certifies_many_slots():
             )
 
 
-def test_global_layers_maxrect_fails_fast_with_structured_fragmentation_report():
+def test_maximal_empty_box_subtraction_removes_sub_tolerance_overlap():
+    tolerance = 1.0e-6
+    overlap = 0.5 * tolerance
+    free_box = slot_module._FreeBox(np.zeros(3), np.ones(3))
+    slot_lower = np.asarray((1.0 - overlap, 0.0, 0.0))
+    slot_upper = np.asarray((2.0, 1.0, 1.0))
+
+    remaining, intersected = slot_module._subtract_slot_from_all_free_boxes(
+        [free_box],
+        slot_lower,
+        slot_upper,
+        tolerance=tolerance,
+        remaining_component_minimum=None,
+    )
+
+    assert intersected == 1
+    assert len(remaining) == 1
+    assert remaining[0].lower == pytest.approx((0.0, 0.0, 0.0))
+    assert remaining[0].upper == pytest.approx((slot_lower[0], 1.0, 1.0))
+    assert remaining[0].upper[0] <= slot_lower[0]
+
+
+def test_maximal_empty_boxes_fails_fast_with_structured_fragmentation_report():
     requests = [
         IrregularSlotRequest(
             particle_id,
@@ -334,14 +259,14 @@ def test_global_layers_maxrect_fails_fast_with_structured_fragmentation_report()
     ]
 
     with pytest.raises(IrregularSlotPackingError, match="rank 2") as caught:
-        pack_irregular_slots(requests, (2.0, 2.0, 2.0), 9)
+        slot_module._pack_maximal_empty_boxes(requests, (2.0, 2.0, 2.0), 9)
 
-    assert caught.value.report["reason"] == "global_layers_maxrect_exhausted"
+    assert caught.value.report["reason"] == "maximal_empty_boxes_exhausted"
     assert caught.value.report["placed_count"] == 1
-    assert caught.value.report["used_layer_height"] == pytest.approx(1.1)
+    assert caught.value.report["strategy"] == "deterministic_maximal_empty_boxes_3d"
 
 
-def test_concentrated_guillotine_fallback_is_deterministic_and_certified():
+def test_maximal_empty_boxes_is_deterministic_and_certificate_is_sealed():
     dimensions = (
         (2.1, 2.3, 1.5),
         (1.2, 2.2, 2.7),
@@ -357,15 +282,14 @@ def test_concentrated_guillotine_fallback_is_deterministic_and_certified():
         for particle_id, extents in enumerate(dimensions)
     ]
 
-    first = pack_irregular_slots(requests, (4.0, 4.0, 4.0), 17)
-    repeated = pack_irregular_slots(requests[::-1], (4.0, 4.0, 4.0), 17)
+    first = slot_module._pack_maximal_empty_boxes(requests, (4.0, 4.0, 4.0), 17)
+    repeated = slot_module._pack_maximal_empty_boxes(
+        requests[::-1], (4.0, 4.0, 4.0), 17
+    )
 
     assert _snapshot(first) == _snapshot(repeated)
-    assert first.report["strategy"] == "deterministic_concentrated_guillotine"
-    assert first.report["minimum_useful_free_span"] == 5.0
-    assert first.report["global_layers_maxrect_attempt"]["reason"] == (
-        "global_layers_maxrect_exhausted"
-    )
+    assert first.report["strategy"] == "deterministic_maximal_empty_boxes_3d"
+    assert first.report["free_boxes_may_overlap"] is True
     for index, placed in enumerate(first.placements):
         assert np.all(placed.aabb_lower >= 0.0)
         assert np.all(placed.aabb_upper <= 4.0)
@@ -383,7 +307,7 @@ def test_concentrated_guillotine_fallback_is_deterministic_and_certified():
         "sat_separated_growth": None,
         "slot_capacity_gate": first.report,
     }
-    assert global_layers_maxrect_certificate_problems(
+    assert maximal_empty_boxes_certificate_problems(
         initialization,
         particle_count=3,
         seed=17,
@@ -393,11 +317,11 @@ def test_concentrated_guillotine_fallback_is_deterministic_and_certified():
         tolerance=1.0e-10,
     ) == ()
 
-    tampered = dict(first.report)
-    tampered["minimum_useful_free_span"] = 4.9
+    tampered = dict(initialization["slot_capacity_gate"])
+    tampered["free_space_rule"] = "guillotine"
     initialization["slot_capacity_gate"] = tampered
-    assert "slot_capacity_gate.minimum_useful_free_span differs" in (
-        global_layers_maxrect_certificate_problems(
+    assert "slot_capacity_gate.free_space_rule changed" in (
+        maximal_empty_boxes_certificate_problems(
             initialization,
             particle_count=3,
             seed=17,

@@ -1,7 +1,7 @@
 """Autorización con cierre seguro para la campaña 3D exclusivamente irregular.
 
 La autorización de la campaña histórica no es válida aquí. Este módulo vuelve
-a auditar la puerta de 1.000 formas, su montaje y seis casos progresivos, liga
+a auditar la puerta de 1.000 formas, su montaje y siete casos progresivos, liga
 el permiso al hash exacto de configuración/código y a los workers aislados, y
 solo permite la selección completa de 72 casos en el directorio oficial
 irregular.
@@ -34,9 +34,7 @@ from .irregular_campaign import (
     PRODUCTION_CONFIG_SHA256,
 )
 from .packing.gate_e_summary import probe_production_worker_environments
-from .packing.irregular_slot_packing import (
-    global_layers_maxrect_certificate_problems,
-)
+from .packing.irregular_slot_packing import maximal_empty_boxes_certificate_problems
 from .packing.pybullet_sqp_exact import BACKEND_ALGORITHM_VERSION
 from .packing.scale_relaxation import RELAXED_UNIFORM_SCALE
 from .packing.sqp_exact_finish import (
@@ -460,11 +458,8 @@ def _validate_solver_provenance(
     )
     initialization = placement.get("initialization")
     initializer_by_strategy = {
-        "deterministic_global_layers_maxrect": (
-            "certified_zero_contact_global_layers_maxrect"
-        ),
-        "deterministic_concentrated_guillotine": (
-            "certified_zero_contact_concentrated_guillotine"
+        "deterministic_maximal_empty_boxes_3d": (
+            "certified_zero_contact_maximal_empty_boxes_3d"
         ),
     }
     initialization_strategy = (
@@ -500,7 +495,7 @@ def _validate_solver_provenance(
         == initializer_by_strategy.get(initialization_strategy),
         f"certified initializer provenance changed in {case_id}",
     )
-    certificate_problems = global_layers_maxrect_certificate_problems(
+    certificate_problems = maximal_empty_boxes_certificate_problems(
         initialization,
         particle_count=placement.get("particle_count"),
         seed=placement.get("seed"),
@@ -511,7 +506,7 @@ def _validate_solver_provenance(
     )
     _require(
         not certificate_problems,
-        f"global slot certificate changed in {case_id}: "
+        f"maximal-empty-box certificate changed in {case_id}: "
         + "; ".join(certificate_problems),
     )
     _require(

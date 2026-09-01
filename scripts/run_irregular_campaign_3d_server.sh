@@ -11,6 +11,117 @@ RUNTIME_DIR="$PROJECT_DIR/.campaign_runtime_irregular_3d"
 PID_FILE="$RUNTIME_DIR/external_campaign_irregular_3d.pid"
 LOG_FILE="$RUNTIME_DIR/external_campaign_irregular_3d.log"
 CAMPAIGN_SERVER_IP="100.94.81.39"
+HOST_LOCK_NAME="delaunay_mesher_irregular_3d_campaign.lock"
+HOST_LOCK_FD=9
+
+stat_owner_and_mode() {
+  local path="$1"
+  local owner
+  local mode
+  if owner="$(stat -c '%u' -- "$path" 2>/dev/null)" && \
+      mode="$(stat -c '%a' -- "$path" 2>/dev/null)"; then
+    printf '%s %s\n' "$owner" "$mode"
+    return 0
+  fi
+  if owner="$(stat -f '%u' "$path" 2>/dev/null)" && \
+      mode="$(stat -f '%Lp' "$path" 2>/dev/null)"; then
+    printf '%s %s\n' "$owner" "$mode"
+    return 0
+  fi
+  return 1
+}
+
+validate_host_lock_runtime() {
+  local runtime_dir="${XDG_RUNTIME_DIR:-}"
+  local physical_runtime
+  local owner_and_mode
+  local owner
+  local mode
+  local current_uid
+
+  if [[ -z "$runtime_dir" ]]; then
+    echo "Bloqueo global irregular 3D rechazado: XDG_RUNTIME_DIR no está definido" >&2
+    exit 2
+  fi
+  case "$runtime_dir" in
+    /*) ;;
+    *)
+      echo "Bloqueo global irregular 3D rechazado: XDG_RUNTIME_DIR debe ser absoluto" >&2
+      exit 2
+      ;;
+  esac
+  if [[ -L "$runtime_dir" ]]; then
+    echo "Bloqueo global irregular 3D rechazado: XDG_RUNTIME_DIR no puede ser un enlace simbólico" >&2
+    exit 2
+  fi
+  if [[ ! -d "$runtime_dir" ]]; then
+    echo "Bloqueo global irregular 3D rechazado: XDG_RUNTIME_DIR no es un directorio real" >&2
+    exit 2
+  fi
+  if ! physical_runtime="$(cd -P -- "$runtime_dir" && pwd -P)" || \
+      [[ "$physical_runtime" != "$runtime_dir" ]]; then
+    echo "Bloqueo global irregular 3D rechazado: XDG_RUNTIME_DIR no es una ruta física canónica" >&2
+    exit 2
+  fi
+  if ! owner_and_mode="$(stat_owner_and_mode "$runtime_dir")"; then
+    echo "Bloqueo global irregular 3D rechazado: no se pudo auditar XDG_RUNTIME_DIR" >&2
+    exit 2
+  fi
+  read -r owner mode <<<"$owner_and_mode"
+  current_uid="$(id -u)"
+  if [[ "$owner" != "$current_uid" ]]; then
+    echo "Bloqueo global irregular 3D rechazado: XDG_RUNTIME_DIR pertenece al UID $owner, no a $current_uid" >&2
+    exit 2
+  fi
+  if [[ "$mode" != "700" ]]; then
+    echo "Bloqueo global irregular 3D rechazado: XDG_RUNTIME_DIR debe tener modo 0700, no 0$mode" >&2
+    exit 2
+  fi
+  HOST_LOCK_FILE="$runtime_dir/$HOST_LOCK_NAME"
+  if [[ -L "$HOST_LOCK_FILE" ]]; then
+    echo "Bloqueo global irregular 3D rechazado: el archivo de bloqueo es simbólico" >&2
+    exit 2
+  fi
+  if [[ -e "$HOST_LOCK_FILE" && ! -f "$HOST_LOCK_FILE" ]]; then
+    echo "Bloqueo global irregular 3D rechazado: el archivo de bloqueo no es regular" >&2
+    exit 2
+  fi
+}
+
+acquire_global_host_lock() {
+  local lock_owner_and_mode
+  local lock_owner
+  local lock_mode
+
+  validate_host_lock_runtime
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "Bloqueo global irregular 3D rechazado: no está disponible flock" >&2
+    exit 2
+  fi
+  umask 077
+  exec 9>"$HOST_LOCK_FILE"
+  if [[ -L "$HOST_LOCK_FILE" || ! -f "$HOST_LOCK_FILE" ]]; then
+    exec 9>&-
+    echo "Bloqueo global irregular 3D rechazado: el archivo de bloqueo dejó de ser regular" >&2
+    exit 2
+  fi
+  if ! lock_owner_and_mode="$(stat_owner_and_mode "$HOST_LOCK_FILE")"; then
+    exec 9>&-
+    echo "Bloqueo global irregular 3D rechazado: no se pudo auditar el archivo de bloqueo" >&2
+    exit 2
+  fi
+  read -r lock_owner lock_mode <<<"$lock_owner_and_mode"
+  if [[ "$lock_owner" != "$(id -u)" || "$lock_mode" != "600" ]]; then
+    exec 9>&-
+    echo "Bloqueo global irregular 3D rechazado: el archivo de bloqueo debe pertenecer al usuario y tener modo 0600" >&2
+    exit 2
+  fi
+  if ! flock -n "$HOST_LOCK_FD"; then
+    exec 9>&-
+    echo "Campaña irregular 3D rechazada: ya existe otra campaña 3D activa en este host" >&2
+    exit 2
+  fi
+}
 
 validate_runtime_paths() {
   case "$RUNTIME_DIR" in
@@ -113,6 +224,7 @@ PY
 }
 
 run_campaign() {
+  acquire_global_host_lock
   validate_campaign_authorization
   require_campaign_server
   prepare_runtime_directory

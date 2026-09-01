@@ -35,6 +35,7 @@ EXPECTED_GATE_A_RUNS = (
     "CA2_A2_G2_R01_run01",
     "CA3_A2_G3_R02_run01",
     "CA4_A1_G1_R02_run01",
+    "CA4_A2_G1_R01_run01",
     "CA4_A2_G4_R01_run01",
     "CA4_A3_G4_R03_run01",
 )

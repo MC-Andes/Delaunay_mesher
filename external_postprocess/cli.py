@@ -36,9 +36,7 @@ from .config import (
 from .export_2d import write_2d
 from .export_3d import write_3d
 from .placement import PlacementError, PlacementSettings, place_shapes
-from .packing.irregular_slot_packing import (
-    global_layers_maxrect_certificate_problems,
-)
+from .packing.irregular_slot_packing import maximal_empty_boxes_certificate_problems
 from .packing.pybullet_sqp_exact import BACKEND_ALGORITHM_VERSION
 from .packing.sqp_exact_finish import (
     relaxation_attempt_history_valid,
@@ -366,11 +364,8 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
         else None
     )
     initializer_by_strategy = {
-        "deterministic_global_layers_maxrect": (
-            "certified_zero_contact_global_layers_maxrect"
-        ),
-        "deterministic_concentrated_guillotine": (
-            "certified_zero_contact_concentrated_guillotine"
+        "deterministic_maximal_empty_boxes_3d": (
+            "certified_zero_contact_maximal_empty_boxes_3d"
         ),
     }
     initialization_strategy = (
@@ -406,7 +401,7 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
         != initializer_by_strategy.get(initialization_strategy)
     ):
         failures.append("el inicializador certificado cambió")
-    certificate_problems = global_layers_maxrect_certificate_problems(
+    certificate_problems = maximal_empty_boxes_certificate_problems(
         initialization,
         particle_count=report.get("particle_count"),
         seed=report.get("seed"),
@@ -416,7 +411,7 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
         tolerance=report.get("tolerance"),
     )
     failures.extend(
-        f"certificado global de slots inválido: {problem}"
+        f"certificado MEB 3D inválido: {problem}"
         for problem in certificate_problems
     )
 

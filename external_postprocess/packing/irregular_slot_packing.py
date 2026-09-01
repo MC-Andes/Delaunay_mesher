@@ -1,16 +1,14 @@
-"""Inicialización 3D certificada de granos irregulares mediante slots.
+"""Inicialización 3D certificada mediante cajas vacías máximas solapantes.
 
-El empaquetador asigna a cada grano una orientación y una caja envolvente
-alineada con el contenedor. Cada AABB se centra dentro de un ``slot`` ampliado
-por la separación solicitada. Los slots se agrupan en capas disjuntas sobre Y;
-dentro de cada capa, MaxRects mantiene la unión exacta de rectángulos libres en
-XZ. Por construcción, dos slots quedan separados por Y o por XZ.
+Cada AABB orientada se centra en un ``slot`` ampliado por la separación pedida.
+Al ocuparlo se resta de *todas* las cajas libres que intersecta, se generan
+hasta seis restos axiales y se podan degenerados, duplicados y contenidos. Las
+cajas libres pueden solaparse, pero ninguna contiene volumen ocupado; esta es
+la generalización tridimensional de MaxRects y evita los planos de corte
+irreversibles de una partición guillotina.
 
-Este módulo sólo construye un estado inicial certificado; no modifica las
-geometrías ni intenta alcanzar una fracción de empaque mediante penetraciones.
-La heurística sigue siendo conservadora: puede rechazar un conjunto para el que
-exista otro empaquetamiento, pero no fragmenta el volumen mediante cortes 3D
-locales que impidan atravesar planos de corte históricos.
+El módulo sólo construye un estado inicial certificado. No mueve partículas
+mediante física, no optimiza penetraciones y no modifica ni escala geometrías.
 """
 
 from __future__ import annotations
@@ -29,10 +27,33 @@ from .base import box_bounds as _normalize_box_bounds
 
 _EPS = 64.0 * np.finfo(float).eps
 _MINIMUM_USEFUL_FREE_SPAN = 5.0
+_GUILLOTINE_CHOICE_NAMESPACES = (
+    "irregular_slot_choice",
+    *(
+        f"irregular_slot_choice_retry_{restart_index}"
+        for restart_index in range(1, 7)
+    ),
+)
+_MEB_STRATEGY = "deterministic_maximal_empty_boxes_3d"
+_MEB_FREE_SPACE_RULE = (
+    "subtract_each_slot_from_all_intersecting_free_boxes_then_prune_contained"
+)
+_MEB_PARTICLE_ORDER = (
+    "descending_minimum_oriented_slot_volume_then_longest_then_shortest"
+)
+_MEB_FIT_SCORE = (
+    "best_short_side_then_free_volume_waste_then_middle_and_long_residual"
+)
+_MEB_ORIENTATION_SUBSET = (
+    "six_proper_axis_permutations_for_vertices_or_all_precomputed_extents"
+)
+_GLOBAL_LAYER_CORNER_POLICY = (
+    "lower_xz_corner_with_height_slack_first_layer_candidate"
+)
 
 
 class IrregularSlotPackingError(ValueError):
-    """Indica entrada inválida o imposibilidad del empaque por capas/MaxRects."""
+    """Indica entrada inválida o agotamiento estructural del empaque certificado."""
 
     def __init__(self, message: str, *, report: Mapping[str, Any] | None = None):
         super().__init__(message)
@@ -310,6 +331,16 @@ def _stable_id_key(particle_id: int | str) -> str:
     )
 
 
+def _meb_particle_order_key(particle_id: int | str) -> tuple[int, int | str]:
+    """Orden total del prototipo: enteros numéricos antes que cadenas."""
+
+    if isinstance(particle_id, (int, np.integer)) and not isinstance(
+        particle_id, bool
+    ):
+        return 0, int(particle_id)
+    return 1, str(particle_id)
+
+
 def _reported_vector3(value: object) -> np.ndarray | None:
     try:
         result = np.asarray(value, dtype=float)
@@ -318,6 +349,145 @@ def _reported_vector3(value: object) -> np.ndarray | None:
     if result.shape != (3,) or not np.all(np.isfinite(result)):
         return None
     return result
+
+
+def maximal_empty_boxes_certificate_problems(
+    initialization: object,
+    *,
+    particle_count: object,
+    seed: object,
+    box_lower: object,
+    box_upper: object,
+    separation: object,
+    tolerance: object,
+) -> tuple[str, ...]:
+    """Devuelve divergencias del certificado MEB 3D de cierre seguro."""
+
+    problems: list[str] = []
+    if not isinstance(initialization, Mapping):
+        return ("initialization is not a mapping",)
+    gate = initialization.get("slot_capacity_gate")
+    if not isinstance(gate, Mapping):
+        return ("slot_capacity_gate is missing or is not a mapping",)
+
+    count_valid = (
+        isinstance(particle_count, (int, np.integer))
+        and not isinstance(particle_count, bool)
+        and int(particle_count) > 0
+    )
+    seed_valid = isinstance(seed, (int, np.integer)) and not isinstance(seed, bool)
+    expected_lower = _reported_vector3(box_lower)
+    expected_upper = _reported_vector3(box_upper)
+    bounds_valid = bool(
+        expected_lower is not None
+        and expected_upper is not None
+        and np.all(expected_upper > expected_lower)
+    )
+    separation_valid = (
+        isinstance(separation, (int, float, np.number))
+        and not isinstance(separation, bool)
+        and math.isfinite(float(separation))
+        and float(separation) >= 0.0
+    )
+    tolerance_valid = (
+        isinstance(tolerance, (int, float, np.number))
+        and not isinstance(tolerance, bool)
+        and math.isfinite(float(tolerance))
+        and float(tolerance) >= 0.0
+    )
+    for valid, message in (
+        (count_valid, "top-level particle_count is invalid"),
+        (seed_valid, "top-level seed is invalid"),
+        (bounds_valid, "top-level box bounds are invalid"),
+        (separation_valid, "top-level separation is invalid"),
+        (tolerance_valid, "top-level tolerance is invalid"),
+    ):
+        if not valid:
+            problems.append(message)
+
+    if gate.get("valid") is not True:
+        problems.append("slot_capacity_gate.valid is not true")
+    if gate.get("strategy") != _MEB_STRATEGY:
+        problems.append("slot_capacity_gate.strategy changed")
+    if gate.get("dimension") != 3:
+        problems.append("slot_capacity_gate.dimension is not 3")
+    if not count_valid or gate.get("particle_count") != int(particle_count):
+        problems.append("slot_capacity_gate.particle_count differs")
+    if not seed_valid or gate.get("seed") != int(seed):
+        problems.append("slot_capacity_gate.seed differs")
+    if initialization.get("placement_seed") != seed:
+        problems.append("initialization placement_seed differs")
+    if initialization.get("sat_separated_growth") is not None:
+        problems.append("sat_separated_growth fallback is not null")
+
+    gate_lower = _reported_vector3(gate.get("box_lower"))
+    gate_upper = _reported_vector3(gate.get("box_upper"))
+    gate_slot_lower = _reported_vector3(gate.get("slot_region_lower"))
+    gate_slot_upper = _reported_vector3(gate.get("slot_region_upper"))
+    if not bounds_valid or gate_lower is None or not np.array_equal(
+        gate_lower, expected_lower
+    ):
+        problems.append("slot_capacity_gate.box_lower differs")
+    if not bounds_valid or gate_upper is None or not np.array_equal(
+        gate_upper, expected_upper
+    ):
+        problems.append("slot_capacity_gate.box_upper differs")
+    if bounds_valid and separation_valid:
+        half_separation = 0.5 * float(separation)
+        if gate_slot_lower is None or not np.array_equal(
+            gate_slot_lower, expected_lower + half_separation
+        ):
+            problems.append("slot_capacity_gate.slot_region_lower differs")
+        if gate_slot_upper is None or not np.array_equal(
+            gate_slot_upper, expected_upper - half_separation
+        ):
+            problems.append("slot_capacity_gate.slot_region_upper differs")
+    else:
+        problems.append("slot region cannot be certified")
+
+    if not separation_valid or gate.get("separation") != float(separation):
+        problems.append("slot_capacity_gate.separation differs")
+    if not tolerance_valid or gate.get("tolerance") != float(tolerance):
+        problems.append("slot_capacity_gate.tolerance differs")
+    for name in (
+        "aabb_inside_container",
+        "aabb_pairwise_interior_disjoint",
+        "deterministic_ordering_by_particle_id",
+        "maximal_empty_boxes_capacity_gate",
+        "free_boxes_may_overlap",
+    ):
+        if gate.get(name) is not True:
+            problems.append(f"slot_capacity_gate.{name} is not true")
+    for name in (
+        "certified_pairwise_aabb_separation",
+        "certified_wall_clearance",
+    ):
+        if not separation_valid or gate.get(name) != float(separation):
+            problems.append(f"slot_capacity_gate.{name} differs")
+    for name, expected in (
+        ("free_space_rule", _MEB_FREE_SPACE_RULE),
+        ("particle_order", _MEB_PARTICLE_ORDER),
+        ("fit_score", _MEB_FIT_SCORE),
+        ("orientation_subset", _MEB_ORIENTATION_SUBSET),
+    ):
+        if gate.get(name) != expected:
+            problems.append(f"slot_capacity_gate.{name} changed")
+
+    minimum_intersections = int(particle_count) if count_valid else 1
+    for name, minimum in (
+        ("remaining_free_box_count", 0),
+        ("maximum_free_box_count", 1),
+        ("maximum_boxes_intersected_by_one_slot", 1),
+        ("cumulative_free_box_intersections", minimum_intersections),
+    ):
+        value = gate.get(name)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, np.integer))
+            or int(value) < minimum
+        ):
+            problems.append(f"slot_capacity_gate.{name} is invalid")
+    return tuple(problems)
 
 
 def global_layers_maxrect_certificate_problems(
@@ -390,6 +560,7 @@ def global_layers_maxrect_certificate_problems(
     if strategy not in {
         "deterministic_global_layers_maxrect",
         "deterministic_concentrated_guillotine",
+        "deterministic_concentrated_guillotine_restarts",
     }:
         problems.append("slot_capacity_gate.strategy changed")
     if gate.get("dimension") != 3:
@@ -459,7 +630,12 @@ def global_layers_maxrect_certificate_problems(
             problems.append("slot_capacity_gate.layer_count is invalid")
         if gate.get("layer_axis") != 1:
             problems.append("slot_capacity_gate.layer_axis is not 1")
-    elif strategy == "deterministic_concentrated_guillotine":
+        if gate.get("corner_policy") != _GLOBAL_LAYER_CORNER_POLICY:
+            problems.append("slot_capacity_gate.corner_policy changed")
+    elif strategy in {
+        "deterministic_concentrated_guillotine",
+        "deterministic_concentrated_guillotine_restarts",
+    }:
         if gate.get("guillotine_capacity_gate") is not True:
             problems.append("slot_capacity_gate.guillotine_capacity_gate is not true")
         if gate.get("minimum_useful_free_span") != _MINIMUM_USEFUL_FREE_SPAN:
@@ -475,6 +651,59 @@ def global_layers_maxrect_certificate_problems(
             and primary.get("reason") == "global_layers_maxrect_exhausted"
         ):
             problems.append("global_layers_maxrect_attempt is not a certified failure")
+        attempts = gate.get("concentrated_guillotine_attempts")
+        expected_attempt_count = gate.get("guillotine_attempt_count")
+        restarts_used = gate.get("restarts_used")
+        if (
+            not isinstance(attempts, list)
+            or not attempts
+            or isinstance(expected_attempt_count, bool)
+            or not isinstance(expected_attempt_count, (int, np.integer))
+            or int(expected_attempt_count) != len(attempts)
+            or isinstance(restarts_used, bool)
+            or not isinstance(restarts_used, (int, np.integer))
+            or int(restarts_used) != len(attempts) - 1
+        ):
+            problems.append("concentrated guillotine attempt history is invalid")
+        else:
+            expected_namespaces = _GUILLOTINE_CHOICE_NAMESPACES[: len(attempts)]
+            observed_namespaces = tuple(
+                attempt.get("choice_namespace")
+                if isinstance(attempt, Mapping)
+                else None
+                for attempt in attempts
+            )
+            if observed_namespaces != expected_namespaces:
+                problems.append("concentrated guillotine namespaces changed")
+            for index, attempt in enumerate(attempts[:-1]):
+                if not (
+                    isinstance(attempt, Mapping)
+                    and attempt.get("valid") is False
+                    and attempt.get("reason")
+                    == "concentrated_guillotine_exhausted"
+                    and attempt.get("restart_index") == index
+                ):
+                    problems.append(
+                        "concentrated guillotine failure history is invalid"
+                    )
+                    break
+            final_attempt = attempts[-1]
+            if not (
+                isinstance(final_attempt, Mapping)
+                and final_attempt.get("valid") is True
+                and final_attempt.get("restart_index") == len(attempts) - 1
+                and final_attempt.get("placed_count") == particle_count
+            ):
+                problems.append("concentrated guillotine final attempt is invalid")
+            expected_strategy = (
+                "deterministic_concentrated_guillotine"
+                if len(attempts) == 1
+                else "deterministic_concentrated_guillotine_restarts"
+            )
+            if strategy != expected_strategy:
+                problems.append("concentrated guillotine strategy/restarts differ")
+            if gate.get("choice_namespace") != expected_namespaces[-1]:
+                problems.append("concentrated guillotine winning namespace changed")
     return tuple(problems)
 
 
@@ -901,7 +1130,7 @@ def _layer_candidate_indices(
     request: IrregularSlotRequest,
     candidates: Sequence[OrientedExtent],
 ) -> tuple[int, ...]:
-    """Devuelve la familia compacta usada por la partición global.
+    """Devuelve la familia compacta usada por los empaquetadores certificados.
 
     Para vértices, los seis candidatos que siguen a la identidad son las
     permutaciones propias del frame geométrico compacto. Evitar los candidatos
@@ -915,11 +1144,175 @@ def _layer_candidate_indices(
     return tuple(range(len(candidates)))
 
 
+def _free_box_key(free_box: _FreeBox) -> tuple[float, ...]:
+    return tuple(
+        float(value)
+        for value in np.concatenate((free_box.lower, free_box.upper))
+    )
+
+
+def _prune_maximal_free_boxes(
+    free_boxes: Sequence[_FreeBox],
+    *,
+    tolerance: float,
+    remaining_component_minimum: np.ndarray | None,
+) -> list[_FreeBox]:
+    """Poda segura de la representación solapante del espacio libre.
+
+    La tolerancia es absoluta y sólo descarta cajas degeneradas, franjas que no
+    pueden alojar ninguna dimensión restante y cajas contenidas. Nunca redondea
+    coordenadas ni crea volumen libre.
+    """
+
+    unique: dict[tuple[float, ...], _FreeBox] = {}
+    for free_box in free_boxes:
+        lengths = free_box.lengths
+        if np.any(lengths <= tolerance):
+            continue
+        if (
+            remaining_component_minimum is not None
+            and np.any(lengths + tolerance < remaining_component_minimum)
+        ):
+            continue
+        unique.setdefault(_free_box_key(free_box), free_box)
+
+    ordered = sorted(
+        unique.values(),
+        key=lambda item: (-item.volume, _free_box_key(item)),
+    )
+    retained_lower = np.empty((len(ordered), 3), dtype=float)
+    retained_upper = np.empty((len(ordered), 3), dtype=float)
+    retained: list[_FreeBox] = []
+    count = 0
+    for free_box in ordered:
+        if count and np.any(
+            np.all(retained_lower[:count] <= free_box.lower + tolerance, axis=1)
+            & np.all(retained_upper[:count] >= free_box.upper - tolerance, axis=1)
+        ):
+            continue
+        retained_lower[count] = free_box.lower
+        retained_upper[count] = free_box.upper
+        retained.append(free_box)
+        count += 1
+    retained.sort(key=_free_box_key)
+    return retained
+
+
+def _subtract_slot_from_all_free_boxes(
+    free_boxes: Sequence[_FreeBox],
+    slot_lower: np.ndarray,
+    slot_upper: np.ndarray,
+    *,
+    tolerance: float,
+    remaining_component_minimum: np.ndarray | None,
+) -> tuple[list[_FreeBox], int]:
+    """Resta un slot de todas las cajas libres que intersecta.
+
+    Cada intersección produce como máximo seis slabs axiales. Los slabs pueden
+    solaparse entre sí, pero su unión es exactamente la caja anterior menos el
+    volumen ocupado, salvo franjas absolutas no mayores que ``tolerance``.
+    """
+
+    generated: list[_FreeBox] = []
+    intersected = 0
+    for free_box in free_boxes:
+        intersection_lower = np.maximum(free_box.lower, slot_lower)
+        intersection_upper = np.minimum(free_box.upper, slot_upper)
+        # La intersección se decide exactamente. Usar ``tolerance`` aquí
+        # conservaría una caja libre con un solape interior positivo pequeño y
+        # rompería el certificado AABB. La tolerancia sólo puede descartar los
+        # slabs resultantes, lo cual subaproxima el espacio libre.
+        if np.any(intersection_upper <= intersection_lower):
+            generated.append(free_box)
+            continue
+        intersected += 1
+        for axis in range(3):
+            if intersection_lower[axis] - free_box.lower[axis] > tolerance:
+                child_upper = np.array(free_box.upper, copy=True)
+                child_upper[axis] = intersection_lower[axis]
+                generated.append(
+                    _FreeBox(np.array(free_box.lower, copy=True), child_upper)
+                )
+            if free_box.upper[axis] - intersection_upper[axis] > tolerance:
+                child_lower = np.array(free_box.lower, copy=True)
+                child_lower[axis] = intersection_upper[axis]
+                generated.append(
+                    _FreeBox(child_lower, np.array(free_box.upper, copy=True))
+                )
+    return (
+        _prune_maximal_free_boxes(
+            generated,
+            tolerance=tolerance,
+            remaining_component_minimum=remaining_component_minimum,
+        ),
+        intersected,
+    )
+
+
+_MaximalEmptyBoxChoice = tuple[int, int, np.ndarray, tuple[float, ...]]
+
+
+def _select_maximal_empty_box_candidate(
+    free_boxes: Sequence[_FreeBox],
+    candidates: Sequence[OrientedExtent],
+    candidate_indices: Sequence[int],
+    *,
+    separation: float,
+) -> _MaximalEmptyBoxChoice | None:
+    """Selecciona exactamente por best-short-side/volumen del prototipo."""
+
+    if not free_boxes:
+        return None
+    free_lengths = np.asarray([item.lengths for item in free_boxes], dtype=float)
+    free_volumes = np.prod(free_lengths, axis=1)
+    best: tuple[tuple[float, ...], int, int, np.ndarray] | None = None
+    for orientation_index in candidate_indices:
+        slot_lengths = candidates[orientation_index].extents + separation
+        fitting = np.flatnonzero(np.all(free_lengths >= slot_lengths, axis=1))
+        if not len(fitting):
+            continue
+        residual = free_lengths[fitting] - slot_lengths
+        short_residual = np.min(residual, axis=1)
+        long_residual = np.max(residual, axis=1)
+        middle_residual = (
+            np.sum(residual, axis=1) - short_residual - long_residual
+        )
+        slot_volume = math.prod(float(value) for value in slot_lengths)
+        volume_waste = free_volumes[fitting] - slot_volume
+        local_order = np.lexsort(
+            (
+                fitting,
+                np.full(len(fitting), orientation_index),
+                long_residual,
+                middle_residual,
+                volume_waste,
+                short_residual,
+            )
+        )
+        local = int(local_order[0])
+        free_index = int(fitting[local])
+        score = (
+            float(short_residual[local]),
+            float(volume_waste[local]),
+            float(middle_residual[local]),
+            float(long_residual[local]),
+            float(orientation_index),
+            float(free_index),
+        )
+        selected = (score, free_index, orientation_index, slot_lengths)
+        if best is None or selected[0] < best[0]:
+            best = selected
+    if best is None:
+        return None
+    return best[1], best[2], best[3], best[0]
+
+
 _LayerChoice = tuple[
     tuple[float, ...],
     int,
     int,
     int,
+    np.ndarray,
     np.ndarray,
 ]
 
@@ -930,10 +1323,15 @@ def _select_layer_candidate(
     candidate_indices: Sequence[int],
     *,
     separation: float,
+    tolerance: float,
 ) -> _LayerChoice | None:
-    """Selecciona lexicográficamente un slot en una capa existente."""
+    """Selecciona primero ajuste vertical y conserva la esquina XZ inferior."""
 
-    best: _LayerChoice | None = None
+    del tolerance
+
+    best: tuple[
+        tuple[float, ...], int, int, int, np.ndarray
+    ] | None = None
     for layer_index, layer in enumerate(layers):
         for free_index, rectangle in enumerate(layer.free_rectangles):
             free_x, free_z = (float(value) for value in rectangle.lengths)
@@ -947,10 +1345,10 @@ def _select_layer_candidate(
                 residual_x = free_x - slot_x
                 residual_z = free_z - slot_z
                 score = (
+                    layer.height - slot_y,
                     min(residual_x, residual_z),
                     max(residual_x, residual_z),
                     rectangle.area - slot_x * slot_z,
-                    layer.height - slot_y,
                     float(layer_index),
                     float(free_index),
                     float(orientation_index),
@@ -964,7 +1362,21 @@ def _select_layer_candidate(
                 )
                 if best is None or selected[0] < best[0]:
                     best = selected
-    return best
+    if best is None:
+        return None
+
+    score, layer_index, free_index, orientation_index, slot_lengths = best
+    placed_lower = np.array(
+        layers[layer_index].free_rectangles[free_index].lower, copy=True
+    )
+    return (
+        score,
+        layer_index,
+        free_index,
+        orientation_index,
+        slot_lengths,
+        placed_lower,
+    )
 
 
 def _select_new_layer_candidate(
@@ -1016,6 +1428,8 @@ def _pack_concentrated_guillotine(
     slot_region_upper: np.ndarray,
     primary_failure: Mapping[str, Any],
     seed: int,
+    restart_index: int = 0,
+    previous_attempts: tuple[Mapping[str, Any], ...] = (),
 ) -> IrregularSlotPackingResult:
     """Segunda partición all-slot para gradaciones muy polidispersas.
 
@@ -1060,11 +1474,12 @@ def _pack_concentrated_guillotine(
     split_tolerance = max(float(tolerance), coordinate_roundoff_tolerance)
     half_separation = 0.5 * float(separation)
 
+    choice_namespace = _GUILLOTINE_CHOICE_NAMESPACES[restart_index]
     for rank, request in enumerate(ranked, start=1):
         key = _stable_id_key(request.particle_id)
         candidates = candidate_map[key]
         choice_rng = np.random.default_rng(
-            _subseed(int(seed), "irregular_slot_choice", request.particle_id)
+            _subseed(int(seed), choice_namespace, request.particle_id)
         )
         priority_order = choice_rng.permutation(len(candidates))
         priorities = np.empty(len(candidates), dtype=int)
@@ -1082,6 +1497,8 @@ def _pack_concentrated_guillotine(
             fallback_failure = {
                 "valid": False,
                 "reason": "concentrated_guillotine_exhausted",
+                "choice_namespace": choice_namespace,
+                "restart_index": restart_index,
                 "particle_id": request.particle_id,
                 "rank": rank,
                 "particle_count": len(ranked),
@@ -1090,11 +1507,35 @@ def _pack_concentrated_guillotine(
                 "minimum_requested_slot_volume": minimum_requested_volume,
                 "occupied_slot_volume_before_failure": occupied_slot_volume,
             }
+            failed_attempts = (*previous_attempts, fallback_failure)
+            next_restart_index = restart_index + 1
+            if next_restart_index < len(_GUILLOTINE_CHOICE_NAMESPACES):
+                return _pack_concentrated_guillotine(
+                    requests=requests,
+                    candidate_map=candidate_map,
+                    box_lower=box_lower,
+                    box_upper=box_upper,
+                    lengths=lengths,
+                    separation=separation,
+                    tolerance=tolerance,
+                    orientation_candidates=orientation_candidates,
+                    minimum_slot_volumes=minimum_slot_volumes,
+                    minimum_requested_volume=minimum_requested_volume,
+                    box_volume=box_volume,
+                    slot_region_lower=slot_region_lower,
+                    slot_region_upper=slot_region_upper,
+                    primary_failure=primary_failure,
+                    seed=seed,
+                    restart_index=next_restart_index,
+                    previous_attempts=failed_attempts,
+                )
             combined = dict(primary_failure)
-            combined["concentrated_guillotine_fallback"] = fallback_failure
+            combined["concentrated_guillotine_attempts"] = [
+                dict(attempt) for attempt in failed_attempts
+            ]
             raise IrregularSlotPackingError(
-                "global layers/maxrect and concentrated guillotine both exhausted "
-                f"at fallback rank {rank}",
+                "global layers/maxrect and all bounded concentrated guillotine "
+                f"attempts exhausted at restart {restart_index}, rank {rank}",
                 report=combined,
             )
         _, free_index, orientation_index, order, slot_lengths = best
@@ -1127,11 +1568,22 @@ def _pack_concentrated_guillotine(
         occupied_slot_volume += math.prod(float(value) for value in slot_lengths)
 
     placements.sort(key=lambda item: _stable_id_key(item.particle_id))
+    successful_attempt = {
+        "valid": True,
+        "choice_namespace": choice_namespace,
+        "restart_index": restart_index,
+        "placed_count": len(placements),
+    }
+    attempt_history = (*previous_attempts, successful_attempt)
     return IrregularSlotPackingResult(
         tuple(placements),
         {
             "valid": True,
-            "strategy": "deterministic_concentrated_guillotine",
+            "strategy": (
+                "deterministic_concentrated_guillotine"
+                if restart_index == 0
+                else "deterministic_concentrated_guillotine_restarts"
+            ),
             "dimension": 3,
             "particle_count": len(placements),
             "seed": int(seed),
@@ -1156,6 +1608,12 @@ def _pack_concentrated_guillotine(
             "minimum_requested_slot_volume": minimum_requested_volume,
             "minimum_requested_slot_fraction": minimum_requested_volume / box_volume,
             "remaining_free_box_count": len(free_boxes),
+            "choice_namespace": choice_namespace,
+            "guillotine_attempt_count": len(attempt_history),
+            "restarts_used": restart_index,
+            "concentrated_guillotine_attempts": [
+                dict(attempt) for attempt in attempt_history
+            ],
             "aabb_inside_container": True,
             "aabb_pairwise_interior_disjoint": True,
             "certified_pairwise_aabb_separation": float(separation),
@@ -1170,7 +1628,7 @@ def _pack_concentrated_guillotine(
     )
 
 
-def pack_irregular_slots(
+def _pack_global_layers_maxrect(
     particles: Sequence[object],
     box: object,
     seed: int,
@@ -1324,6 +1782,7 @@ def pack_irregular_slots(
             candidates,
             indices,
             separation=separation,
+            tolerance=split_tolerance,
         )
         if best is None:
             new_layer_choice = _select_new_layer_candidate(
@@ -1353,6 +1812,7 @@ def pack_irregular_slots(
                     0,
                     orientation_index,
                     slot_lengths,
+                    np.array(full_xz_lower, copy=True),
                 )
         if best is None:
             primary_failure = {
@@ -1390,11 +1850,17 @@ def pack_irregular_slots(
                 primary_failure=primary_failure,
                 seed=int(seed),
             )
-        _, layer_index, free_index, orientation_index, slot_lengths = best
+        (
+            _,
+            layer_index,
+            _free_index,
+            orientation_index,
+            slot_lengths,
+            placed_xz_lower,
+        ) = best
         layer = layers[layer_index]
-        free_rectangle = layer.free_rectangles[free_index]
         slot_lower = np.asarray(
-            (free_rectangle.lower[0], layer.lower, free_rectangle.lower[1]),
+            (placed_xz_lower[0], layer.lower, placed_xz_lower[1]),
             dtype=float,
         )
         slot_upper = slot_lower + slot_lengths
@@ -1470,10 +1936,311 @@ def pack_irregular_slots(
         "certified_wall_clearance": float(separation),
         "deterministic_ordering_by_particle_id": True,
         "global_dimension_priority": "descending_minimum_side_then_volume",
+        "corner_policy": _GLOBAL_LAYER_CORNER_POLICY,
         "layer_axis": 1,
         "maxrect_capacity_gate": True,
     }
     return IrregularSlotPackingResult(tuple(placements), report)
+
+
+def _pack_maximal_empty_boxes(
+    particles: Sequence[object],
+    box: object,
+    seed: int,
+    *,
+    separation: float = 0.0,
+    tolerance: float = 1.0e-10,
+    orientation_candidates: int = 24,
+) -> IrregularSlotPackingResult:
+    """Empaqueta slots con cajas vacías máximas 3D solapantes.
+
+    Las posiciones son traslaciones del origen local, de modo que la malla se
+    reconstruye como ``vertices @ orientation.T + translation``. Con IDs
+    explícitos y únicos, el resultado no depende del orden de entrada.
+
+    Raises:
+        IrregularSlotPackingError: si la entrada es inválida o MEB agota todas
+            las cajas libres capaces de alojar el siguiente slot.
+    """
+
+    box_lower, box_upper = _box_bounds(box)
+    lengths = _box_lengths((box_lower, box_upper))
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+        raise IrregularSlotPackingError("seed must be an integer")
+    if not math.isfinite(separation) or separation < 0.0:
+        raise IrregularSlotPackingError(
+            "separation must be finite and non-negative"
+        )
+    if not math.isfinite(tolerance) or tolerance < 0.0:
+        raise IrregularSlotPackingError("tolerance must be finite and non-negative")
+    if (
+        isinstance(orientation_candidates, bool)
+        or not isinstance(orientation_candidates, int)
+        or orientation_candidates < 1
+    ):
+        raise IrregularSlotPackingError(
+            "orientation_candidates must be a positive integer"
+        )
+    if not particles:
+        raise IrregularSlotPackingError("at least one particle is required")
+
+    requests = tuple(
+        _coerce_request(item, ordinal) for ordinal, item in enumerate(particles)
+    )
+    id_keys = [_stable_id_key(item.particle_id) for item in requests]
+    if len(set(id_keys)) != len(id_keys):
+        raise IrregularSlotPackingError("particle identifiers must be unique")
+
+    candidate_map: dict[str, tuple[OrientedExtent, ...]] = {}
+    packing_indices: dict[str, tuple[int, ...]] = {}
+    for request in requests:
+        key = _stable_id_key(request.particle_id)
+        if request.vertices is None:
+            candidates = request.oriented_extents
+        else:
+            candidates = oriented_extents_from_vertices(
+                request.vertices,
+                seed=int(seed),
+                particle_id=request.particle_id,
+                candidate_count=orientation_candidates,
+                facets=request.facets,
+            )
+        candidate_map[key] = candidates
+        packing_indices[key] = _layer_candidate_indices(request, candidates)
+
+    half_separation = 0.5 * float(separation)
+    slot_region_lower = box_lower + half_separation
+    slot_region_upper = box_upper - half_separation
+    slot_region_lengths = slot_region_upper - slot_region_lower
+    if np.any(slot_region_lengths <= 0.0):
+        raise IrregularSlotPackingError(
+            "separation leaves no positive slot region inside the container",
+            report={
+                "valid": False,
+                "reason": "separation_exhausts_container",
+                "box": lengths.tolist(),
+                "separation": float(separation),
+            },
+        )
+
+    minimum_slot_volumes: dict[str, float] = {}
+    minimum_slot_shortest: dict[str, float] = {}
+    minimum_slot_longest: dict[str, float] = {}
+    component_minimum: dict[str, np.ndarray] = {}
+    for request in requests:
+        key = _stable_id_key(request.particle_id)
+        indices = packing_indices[key]
+        slot_lengths = np.asarray(
+            [candidate_map[key][index].extents + separation for index in indices],
+            dtype=float,
+        )
+        if not np.any(np.all(slot_lengths <= slot_region_lengths, axis=1)):
+            report = {
+                "valid": False,
+                "reason": "particle_does_not_fit",
+                "particle_id": request.particle_id,
+                "box": lengths.tolist(),
+                "slot_region": slot_region_lengths.tolist(),
+                "separation": float(separation),
+                "candidate_count": len(slot_lengths),
+            }
+            raise IrregularSlotPackingError(
+                f"particle {request.particle_id!r} has no oriented AABB that fits the box",
+                report=report,
+            )
+        volumes = [
+            math.prod(float(value) for value in item) for item in slot_lengths
+        ]
+        minimum_slot_volumes[key] = min(volumes)
+        minimum_slot_shortest[key] = float(np.min(slot_lengths))
+        minimum_slot_longest[key] = min(
+            float(np.max(item)) for item in slot_lengths
+        )
+        component_minimum[key] = np.min(slot_lengths, axis=0)
+
+    minimum_requested_volume = math.fsum(minimum_slot_volumes.values())
+    box_volume = math.prod(float(value) for value in lengths)
+    slot_region_volume = math.prod(float(value) for value in slot_region_lengths)
+    if minimum_requested_volume > slot_region_volume:
+        raise IrregularSlotPackingError(
+            "minimum oriented slot volume exceeds the container volume",
+            report={
+                "valid": False,
+                "reason": "slot_volume_exceeds_container",
+                "minimum_slot_volume": minimum_requested_volume,
+                "box_volume": slot_region_volume,
+            },
+        )
+
+    ranked = sorted(
+        requests,
+        key=lambda item: (
+            -minimum_slot_volumes[_stable_id_key(item.particle_id)],
+            -minimum_slot_longest[_stable_id_key(item.particle_id)],
+            -minimum_slot_shortest[_stable_id_key(item.particle_id)],
+            _meb_particle_order_key(item.particle_id),
+        ),
+    )
+    suffix_component_minimum: list[np.ndarray | None] = [None] * (len(ranked) + 1)
+    for index in range(len(ranked) - 1, -1, -1):
+        current = component_minimum[_stable_id_key(ranked[index].particle_id)]
+        following = suffix_component_minimum[index + 1]
+        suffix_component_minimum[index] = (
+            np.array(current, copy=True)
+            if following is None
+            else np.minimum(current, following)
+        )
+
+    coordinate_scale = max(
+        1.0,
+        float(np.max(np.abs(box_lower))),
+        float(np.max(np.abs(box_upper))),
+    )
+    coordinate_roundoff_tolerance = _EPS * coordinate_scale
+    split_tolerance = max(float(tolerance), coordinate_roundoff_tolerance)
+    free_boxes = [
+        _FreeBox(
+            np.array(slot_region_lower, copy=True),
+            np.array(slot_region_upper, copy=True),
+        )
+    ]
+    placements: list[IrregularSlotPlacement] = []
+    occupied_aabb_volume = 0.0
+    occupied_slot_volume = 0.0
+    maximum_free_box_count = 1
+    maximum_intersections = 0
+    cumulative_intersections = 0
+
+    for rank, request in enumerate(ranked, start=1):
+        key = _stable_id_key(request.particle_id)
+        candidates = candidate_map[key]
+        choice = _select_maximal_empty_box_candidate(
+            free_boxes,
+            candidates,
+            packing_indices[key],
+            separation=float(separation),
+        )
+        if choice is None:
+            failure = {
+                "valid": False,
+                "reason": "maximal_empty_boxes_exhausted",
+                "strategy": _MEB_STRATEGY,
+                "particle_id": request.particle_id,
+                "rank": rank,
+                "particle_count": len(ranked),
+                "placed_count": len(placements),
+                "remaining_free_box_count": len(free_boxes),
+                "minimum_requested_slot_volume": minimum_requested_volume,
+                "occupied_slot_volume_before_failure": occupied_slot_volume,
+                "free_space_rule": _MEB_FREE_SPACE_RULE,
+                "particle_order": _MEB_PARTICLE_ORDER,
+                "fit_score": _MEB_FIT_SCORE,
+            }
+            raise IrregularSlotPackingError(
+                f"maximal empty boxes exhausted at rank {rank}", report=failure
+            )
+
+        free_index, orientation_index, slot_lengths, _ = choice
+        free_box = free_boxes[free_index]
+        slot_lower = np.array(free_box.lower, copy=True)
+        slot_upper = slot_lower + slot_lengths
+        candidate = candidates[orientation_index]
+        slot_center = (slot_lower + slot_upper) / 2.0
+        placements.append(
+            IrregularSlotPlacement(
+                particle_id=request.particle_id,
+                translation=slot_center - candidate.center_offset,
+                orientation=candidate.orientation,
+                aabb_lower=slot_lower + half_separation,
+                aabb_upper=slot_upper - half_separation,
+                slot_lower=slot_lower,
+                slot_upper=slot_upper,
+                orientation_index=orientation_index,
+            )
+        )
+        occupied_aabb_volume += math.prod(
+            float(value) for value in candidate.extents
+        )
+        occupied_slot_volume += math.prod(float(value) for value in slot_lengths)
+        free_boxes, intersected = _subtract_slot_from_all_free_boxes(
+            free_boxes,
+            slot_lower,
+            slot_upper,
+            tolerance=split_tolerance,
+            remaining_component_minimum=suffix_component_minimum[rank],
+        )
+        cumulative_intersections += intersected
+        maximum_intersections = max(maximum_intersections, intersected)
+        maximum_free_box_count = max(maximum_free_box_count, len(free_boxes))
+
+    placements.sort(key=lambda item: _meb_particle_order_key(item.particle_id))
+    report = {
+        "valid": True,
+        "strategy": _MEB_STRATEGY,
+        "dimension": 3,
+        "particle_count": len(placements),
+        "seed": int(seed),
+        "box": lengths.tolist(),
+        "box_lower": box_lower.tolist(),
+        "box_upper": box_upper.tolist(),
+        "box_volume": box_volume,
+        "slot_region_lower": slot_region_lower.tolist(),
+        "slot_region_upper": slot_region_upper.tolist(),
+        "slot_region_volume": slot_region_volume,
+        "separation": float(separation),
+        "tolerance": float(tolerance),
+        "coordinate_roundoff_tolerance": coordinate_roundoff_tolerance,
+        "free_space_pruning_tolerance": split_tolerance,
+        "generated_orientation_candidate_count": int(orientation_candidates),
+        "occupied_aabb_volume": occupied_aabb_volume,
+        "occupied_aabb_fraction": occupied_aabb_volume / box_volume,
+        "occupied_slot_volume": occupied_slot_volume,
+        "occupied_slot_fraction": occupied_slot_volume / box_volume,
+        "minimum_requested_slot_volume": minimum_requested_volume,
+        "minimum_requested_slot_fraction": minimum_requested_volume / box_volume,
+        "remaining_free_box_count": len(free_boxes),
+        "maximum_free_box_count": maximum_free_box_count,
+        "maximum_boxes_intersected_by_one_slot": maximum_intersections,
+        "cumulative_free_box_intersections": cumulative_intersections,
+        "aabb_inside_container": True,
+        "aabb_pairwise_interior_disjoint": True,
+        "certified_pairwise_aabb_separation": float(separation),
+        "certified_wall_clearance": float(separation),
+        "deterministic_ordering_by_particle_id": True,
+        "free_boxes_may_overlap": True,
+        "free_space_rule": _MEB_FREE_SPACE_RULE,
+        "particle_order": _MEB_PARTICLE_ORDER,
+        "fit_score": _MEB_FIT_SCORE,
+        "orientation_subset": _MEB_ORIENTATION_SUBSET,
+        "maximal_empty_boxes_capacity_gate": True,
+    }
+    return IrregularSlotPackingResult(tuple(placements), report)
+
+
+def pack_irregular_slots(
+    particles: Sequence[object],
+    box: object,
+    seed: int,
+    *,
+    separation: float = 0.0,
+    tolerance: float = 1.0e-10,
+    orientation_candidates: int = 24,
+) -> IrregularSlotPackingResult:
+    """Construye directamente un certificado global MEB sin contactos.
+
+    El punto de entrada productivo no ejecuta capas, particiones guillotina,
+    reinicios ni un solver de rescate. Si la representación MEB se agota, el
+    fallo estructural se propaga inmediatamente con su reporte certificado.
+    """
+
+    return _pack_maximal_empty_boxes(
+        particles,
+        box,
+        seed,
+        separation=separation,
+        tolerance=tolerance,
+        orientation_candidates=orientation_candidates,
+    )
 
 
 __all__ = [
@@ -1482,6 +2249,7 @@ __all__ = [
     "IrregularSlotPlacement",
     "IrregularSlotRequest",
     "OrientedExtent",
+    "maximal_empty_boxes_certificate_problems",
     "global_layers_maxrect_certificate_problems",
     "oriented_extents_from_vertices",
     "pack_irregular_slots",

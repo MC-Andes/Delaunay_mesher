@@ -141,14 +141,18 @@ cuartiles de tamaño y octantes, ocupación y variación volumétrica de la mall
 
 `examples/external_campaign_3d_w100_pybullet_sqp_exact.json` configura el motor
 productivo alternativo. Antes de cualquier dinámica, la estrategia
-`deterministic_global_layers_maxrect` construye capas disjuntas en Y y coloca
-las AABB orientadas en rectángulos libres máximos X-Z. La separación queda
-garantizada por construcción y las cuatro métricas deben ser exactamente nulas.
+`deterministic_maximal_empty_boxes_3d` resta cada AABB orientada ampliada de
+todas las cajas vacías máximas que intersecta. Las cajas libres pueden
+solaparse y se podan si son degeneradas, duplicadas o están contenidas; no hay
+planos de corte irreversibles ni fallback de partición 3D. La ruta reutiliza
+las mismas geometrías, nunca escala ni penetra, y falla de forma cerrada si
+agota el espacio representado. La separación queda garantizada por
+construcción y las cuatro métricas deben ser exactamente nulas.
 Ese certificado se conserva: PyBullet y el worker QP se omiten, el terminador
 registra `already_separated` y SAT independiente decide la aceptación. Las rutas
 aisladas siguen configuradas y sondeadas para ligar el entorno, pero una etapa
 omitida conserva versiones ejecutadas en `null`. El backend registra este
-contrato observable como `pybullet_sqp_exact/4`.
+contrato observable como `pybullet_sqp_exact/5`.
 
 Este motor trabaja con cierre seguro: una campaña completa o reanudada exige
 una autorización válida de puerta E y métricas finales de contacto exactamente
@@ -210,9 +214,10 @@ python -m external_postprocess.cli generate-campaign \
   --case CA2_A2_G1_R01 --no-previews
 ```
 
-Cada dimensión comienza por 1.000 formas y un montaje de 50 granos, y después
-ejecuta seis casos independientes (fácil, intermedio, denso, extremo y dos
-controles de cobertura). Las ejecuciones pesadas están bloqueadas salvo que se
+Cada dimensión comienza por 1.000 formas y un montaje de 50 granos. La puerta
+3D ejecuta siete casos independientes, incluidos el caso CA4/G1 sensible al
+runtime y los seis controles de cobertura anteriores; la puerta 2D conserva
+sus seis casos. Las ejecuciones pesadas están bloqueadas salvo que se
 habiliten explícitamente en `solarlivinglabx`. El acceso SSH conservado es
 `100.94.81.38`, mientras que la identidad Tailscale verificada por el propio
 servidor es `100.94.81.39`; los lanzadores sellan esta última:
@@ -225,8 +230,8 @@ IRREGULAR_2D_REMOTE_EXECUTION=1 \
   bash scripts/run_irregular_progressive_gates_2d.sh
 ```
 
-Cada script solo emite su autorización cuando las 1.000 formas, el PNG y los
-seis casos pasan. La autorización liga byte a byte esa evidencia, la
+Cada script solo emite su autorización cuando las 1.000 formas, el PNG y todos
+sus casos progresivos pasan. La autorización liga byte a byte esa evidencia, la
 configuración, el código, el launcher y, cuando aplica, los workers. Las salidas
 oficiales nuevas son `output/external_campaign_2d_randomized_v3_irregular` y
 `output/external_campaign_3d_w100_randomized_v3_irregular`:

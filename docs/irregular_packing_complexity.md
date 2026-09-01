@@ -20,16 +20,20 @@ restantes fueron trabajo exterior del SQP. La prueba causal decisiva congeló
 bajaron `636 → 387 → 167 → 53 → 18 → 4` y apareció un paso aceptable. Con
 rotaciones activas, el mismo procedimiento quedó fijado en 426 contactos nuevos.
 
-La reducción decisiva aparece un nivel antes del terminador. El backend `/4`
-actual construye una población separada con
-`deterministic_global_layers_maxrect`: intervalos Y disjuntos entre capas y
-rectángulos libres máximos X-Z dentro de cada capa. Exige ya en esa etapa las
-cuatro métricas exactamente nulas. Enviar ese estado a PyBullet no añade
-factibilidad: una dinámica de contacto solo puede conservarlo o degradarlo. Por
-ello la ruta productiva conserva el certificado, omite PyBullet y el worker QP,
-registra `already_separated` y ejecuta de nuevo SAT independiente. El híbrido
-SQP permanece como terminador reutilizable y como evidencia del diagnóstico,
-pero deja de ser costo obligatorio de campaña.
+La reducción decisiva aparece un nivel antes del terminador. `/4` demostró que
+una población separada por construcción permite omitir PyBullet y el worker QP,
+registrar `already_separated` y ejecutar de nuevo SAT independiente. Sin
+embargo, la campaña completa encontró un segundo contraejemplo: sus capas
+MaxRects fallaron en `CA4_A2_G1_R01` por fragmentación aunque sobraba 16,595
+veces el volumen AABB mínimo pendiente.
+
+El backend vigente `/5` generaliza esa idea con
+`deterministic_maximal_empty_boxes_3d`. Cada slot se resta de todas las cajas
+libres que intersecta y se podan cajas degeneradas, duplicadas o contenidas.
+Las cajas libres pueden solaparse, por lo que no conservan planos de corte
+históricos. Esta es la única ruta productiva: no se ejecutan capas, guillotina,
+reinicios, PyBullet ni SQP como rescate. Si MEB se agota, el caso falla de forma
+cerrada con un reporte estructural.
 
 Esa corrección reveló dos problemas del primer inicializador guillotina. Primero,
 puntuaba exhaustivamente seis cortes para cada terna
@@ -566,11 +570,12 @@ el residual del grafo y no en una lista fija de escalas.
 
 La ruta productiva resultante conserva el generador y endurece el certificado:
 
-1. Construye una población separada mediante capas Y disjuntas y rectángulos
-   libres máximos X-Z; elimina el fallback `sat_separated_growth`.
-2. Ordena partículas y orientaciones con claves deterministas y conserva una
-   prueba geométrica simple: separación en Y entre capas y AABB disjuntas dentro
-   de cada capa.
+1. Construye una población separada mediante cajas vacías máximas 3D
+   solapantes; elimina las rutas productivas de capas, guillotina y
+   `sat_separated_growth`.
+2. Ordena partículas por volumen mínimo orientado, longitud mayor, longitud
+   menor e identificador numérico; el score MEB minimiza lado residual corto,
+   desperdicio de volumen y residuos medio/largo.
 3. Recalcula las cuatro métricas tras inicializar y no ejecuta PyBullet ni SQP si
    ya son cero. Los informes registran explícitamente ambos workers como no
    ejecutados y no inventan versiones de procesos que no corrieron.
@@ -589,7 +594,7 @@ GJK con warm start, CCD o un worker OSQP persistente quedan como investigación
 futura, no como requisitos de la campaña: las mediciones demostraron que no son
 la primera palanca.
 
-## Evidencia productiva `/4` cerrada antes de reabrir Puerta A
+## Evidencia histórica `/4` y segundo contraejemplo
 
 El snapshot aislado final
 `/home/useche/delaunay_scratch/certified_initializer_layers_v4_pqHwB658`
@@ -620,9 +625,45 @@ Los fingerprints finales son:
   `2cf538319f0eb0c26e8df273b37a677158dd5d831a7abf55e658936c8f1b5b9a`.
 
 La suite final pasó con `810 passed, 18 skipped`, cobertura `79,73 %`, Ruff y
-documentación estricta en verde. Aún corresponde:
+documentación estricta en verde. Esa evidencia demostró el cierre del costo
+SQP, pero no autorizó `/5`.
 
-- ejecutar las seis puertas progresivas de cada dimensión y ligar cada
+La campaña `/4` posterior completó 36/72 casos y falló de forma segura en
+`CA4_A2_G1_R01` (semilla `12898733879759098345`):
+
+- capas/MaxRects: rango 287, 286/721 colocadas, 8 capas y solo 4,674083 mm de
+  altura Y continua;
+- guillotina concentrada: rango 669, 668/721 colocadas;
+- volumen físico: 60,2725 %; volumen AABB orientado mínimo: 88,2032 %;
+- al fallar la guillotina quedaban 247.315 mm³ libres frente a 14.903 mm³ de
+  AABB pendientes, razón 16,595.
+
+El reporte causal inmutable es
+`/home/useche/delaunay_scratch/ca4_a2_g1_initializer_causal_audit/ca4_a2_g1_initializer_causal_audit_v2.json`,
+SHA-256
+`c2b54ad6b933127366a152de3da3ae6460e42bae4b4d04514151c71dfa563f0c`.
+La separación rígida de partículas pequeñas también se descartó: requería
+227,4847 mm de altura en un dominio de 200 mm.
+
+## Evidencia estructural MEB `/5`
+
+El mismo export exacto se resolvió sin cambiar formas, escala ni tolerancias:
+
+| Canario | Partículas | Tiempo de empaque | Cajas libres máximas | Resultado |
+| --- | ---: | ---: | ---: | --- |
+| `CA4_A2_G1_R01` | 721 | 5,16 s | 487 | escala 1,0; cero solapes/salidas |
+| `CA4_A3_G4_R03` | 1.678 | 20,82 s | 788 | escala 1,0; cero solapes/salidas |
+
+Las repeticiones conservaron hashes semánticos bit a bit. Se auditaron las
+259.560 parejas de G1 y las 1.407.003 de G4, sin solape AABB, salida del dominio
+ni contacto SAT. La prueba integrada en el controller productivo Python 3.12
+dio `2 passed, 5 deselected in 88.18s` y máximo de memoria 101.712 KB. El
+reporte del prototipo es
+`/home/useche/delaunay_scratch/ca4_a2_g1_structural_kxecRowX/meb_output/maximal_empty_boxes_prototype_report.json`.
+
+Antes de una nueva campaña corresponde:
+
+- ejecutar siete puertas progresivas 3D y seis 2D, y ligar cada
   autorización al mismo bundle/configuración;
 - rechazar manifiestos, canarios, workers, métricas o raíces que cambien después
   de autorizar;

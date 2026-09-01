@@ -53,13 +53,10 @@ from .sqp_exact_finish import (
 
 
 BACKEND_FORMAT_VERSION = 1
-BACKEND_ALGORITHM_VERSION = "pybullet_sqp_exact/4"
+BACKEND_ALGORITHM_VERSION = "pybullet_sqp_exact/5"
 _CERTIFIED_SLOT_INITIALIZERS = {
-    "deterministic_global_layers_maxrect": (
-        "certified_zero_contact_global_layers_maxrect"
-    ),
-    "deterministic_concentrated_guillotine": (
-        "certified_zero_contact_concentrated_guillotine"
+    "deterministic_maximal_empty_boxes_3d": (
+        "certified_zero_contact_maximal_empty_boxes_3d"
     ),
 }
 
@@ -371,10 +368,10 @@ def _initial_separated_state(
 ) -> tuple[tuple[PlacedParticle, ...], dict[str, Any]]:
     """Construye un estado inicial certificado sin contactos ni paredes.
 
-    Las dos rutas aprobadas construyen slots AABB orientados y disjuntos. La
-    primera usa capas globales/MaxRects; la segunda es una partición guillotina
-    concentrada para gradaciones muy polidispersas. Un fallo de ambas termina
-    inmediatamente y nunca deriva a tanteos SAT de costo patológico.
+    La única ruta aprobada construye slots AABB interiores y mutuamente
+    disjuntos mediante cajas vacías máximas. Si esa representación se agota,
+    falla de inmediato: nunca deriva a capas, guillotina, física, tanteos SAT
+    ni cambios de geometría.
     """
 
     lower, upper = box_bounds(box, 3)
@@ -389,7 +386,7 @@ def _initial_separated_state(
         )
     except IrregularSlotPackingError as error:
         raise _CertifiedInitializerFailure(
-            "certified global slot initialization failed fast: "
+            "certified deterministic slot initialization failed fast: "
             f"{error}",
             error.report,
         ) from error
@@ -880,7 +877,7 @@ class PyBulletSqpExactBackend:
             if isinstance(error, _CertifiedInitializerFailure):
                 capacity_failure = error.capacity_report
                 initialization = {
-                    "strategy": "deterministic_global_layers_maxrect",
+                    "strategy": "deterministic_maximal_empty_boxes_3d",
                     "placement_seed": int(seed),
                     "requested_max_restarts": int(placement.max_restarts),
                     "executed_restart_count": 1,

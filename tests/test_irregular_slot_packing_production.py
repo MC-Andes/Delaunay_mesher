@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 
 import numpy as np
 import pytest
@@ -51,18 +52,38 @@ def _pose_digest(result) -> str:
     ("case_id", "expected_strategy", "repeat_for_determinism"),
     (
         (
-            "CA4_A1_G1_R02",
-            "deterministic_concentrated_guillotine",
+            "CA1_A2_G1_R01",
+            "deterministic_maximal_empty_boxes_3d",
             False,
         ),
         (
+            "CA2_A2_G2_R01",
+            "deterministic_maximal_empty_boxes_3d",
+            False,
+        ),
+        (
+            "CA3_A2_G3_R02",
+            "deterministic_maximal_empty_boxes_3d",
+            False,
+        ),
+        (
+            "CA4_A1_G1_R02",
+            "deterministic_maximal_empty_boxes_3d",
+            False,
+        ),
+        (
+            "CA4_A2_G1_R01",
+            "deterministic_maximal_empty_boxes_3d",
+            True,
+        ),
+        (
             "CA4_A2_G4_R01",
-            "deterministic_global_layers_maxrect",
+            "deterministic_maximal_empty_boxes_3d",
             True,
         ),
         (
             "CA4_A3_G4_R03",
-            "deterministic_global_layers_maxrect",
+            "deterministic_maximal_empty_boxes_3d",
             False,
         ),
     ),
@@ -72,6 +93,10 @@ def test_production_dense_cases_are_full_scale_deterministic_and_exactly_separat
     expected_strategy: str,
     repeat_for_determinism: bool,
 ) -> None:
+    if case_id == "CA4_A3_G4_R03" and sys.version_info < (3, 12):
+        pytest.skip(
+            "el canario extremo sella las geometrías del controller productivo Python 3.12"
+        )
     config = load_config(
         ROOT / "examples/external_campaign_irregular_3d_w100_pybullet_sqp_exact.json"
     )

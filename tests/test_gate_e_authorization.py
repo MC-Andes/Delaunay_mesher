@@ -235,7 +235,7 @@ def test_issues_atomic_separate_authorization_and_validates_read_only(
     assert authorization["protected_case_ids"] == list(PROTECTED_CASE_IDS)
     assert (
         authorization["gate_e_dependency_binding"]["backend_algorithm_version"]
-        == "pybullet_sqp_exact/4"
+        == "pybullet_sqp_exact/5"
     )
     assert authorization["evidence"]["gate_e_canaries"]["path"].endswith(
         "gate_e_summary.json"

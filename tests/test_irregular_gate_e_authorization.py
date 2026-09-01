@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -258,18 +259,18 @@ def _fixture_repository(
             "clearance": 0.0,
             "tolerance": 1.0e-9,
             "pipeline": {
-                "initializer": "certified_zero_contact_global_layers_maxrect",
+                "initializer": "certified_zero_contact_maximal_empty_boxes_3d",
                 "executed_solver_kernels": [
                     "sqp_exact_finish.finish_sqp_exact"
                 ],
             },
             "initialization": {
-                "strategy": "deterministic_global_layers_maxrect",
+                "strategy": "deterministic_maximal_empty_boxes_3d",
                 "placement_seed": case.seed,
                 "sat_separated_growth": None,
                 "slot_capacity_gate": {
                     "valid": True,
-                    "strategy": "deterministic_global_layers_maxrect",
+                    "strategy": "deterministic_maximal_empty_boxes_3d",
                     "dimension": 3,
                     "particle_count": 10,
                     "seed": case.seed,
@@ -282,11 +283,18 @@ def _fixture_repository(
                     "aabb_inside_container": True,
                     "aabb_pairwise_interior_disjoint": True,
                     "deterministic_ordering_by_particle_id": True,
-                    "maxrect_capacity_gate": True,
+                    "maximal_empty_boxes_capacity_gate": True,
+                    "free_boxes_may_overlap": True,
+                    "free_space_rule": "subtract_each_slot_from_all_intersecting_free_boxes_then_prune_contained",
+                    "particle_order": "descending_minimum_oriented_slot_volume_then_longest_then_shortest",
+                    "fit_score": "best_short_side_then_free_volume_waste_then_middle_and_long_residual",
+                    "orientation_subset": "six_proper_axis_permutations_for_vertices_or_all_precomputed_extents",
+                    "remaining_free_box_count": 1,
+                    "maximum_free_box_count": 1,
+                    "maximum_boxes_intersected_by_one_slot": 1,
+                    "cumulative_free_box_intersections": 10,
                     "certified_pairwise_aabb_separation": 0.0,
                     "certified_wall_clearance": 0.0,
-                    "layer_count": 1,
-                    "layer_axis": 1,
                 },
                 "initial_state_exactly_separated": True,
                 "initial_metrics": {
@@ -631,7 +639,7 @@ def _mutate_first_placement(
     _write_json(completion_path, completion)
 
 
-def test_irregular_authorization_accepts_the_certified_guillotine_route(
+def test_irregular_authorization_rejects_the_legacy_guillotine_route(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     paths = _fixture_repository(tmp_path, monkeypatch)
@@ -664,6 +672,20 @@ def test_irregular_authorization_accepts_the_certified_guillotine_route(
                 "reason": "global_layers_maxrect_exhausted",
             },
         ),
+        ("choice_namespace", "irregular_slot_choice"),
+        ("guillotine_attempt_count", 1),
+        ("restarts_used", 0),
+        (
+            "concentrated_guillotine_attempts",
+            [
+                {
+                    "valid": True,
+                    "choice_namespace": "irregular_slot_choice",
+                    "restart_index": 0,
+                    "placed_count": 10,
+                }
+            ],
+        ),
     ):
         _mutate_first_placement(
             paths,
@@ -671,11 +693,11 @@ def test_irregular_authorization_accepts_the_certified_guillotine_route(
             value,
         )
 
-    authorization = issue_irregular_gate_e_authorization(
-        repository_root=paths["repository"]
-    )
-
-    assert authorization["campaign_execution_allowed"] is True
+    with pytest.raises(
+        IrregularGateEAuthorizationError,
+        match="certified separated initialization",
+    ):
+        issue_irregular_gate_e_authorization(repository_root=paths["repository"])
 
 
 def test_irregular_authorization_is_atomic_profile_specific_and_read_only(
@@ -1385,3 +1407,185 @@ def test_irregular_launcher_fails_before_creating_state_without_authorization(
     assert "Puerta E irregular cerrada" in completed.stderr
     assert not (repository / ".campaign_runtime_irregular_3d").exists()
     assert not repository.joinpath(*OFFICIAL_CAMPAIGN_RELATIVE.parts).exists()
+
+
+def _copy_irregular_server_launcher(project: Path) -> Path:
+    launcher = project.joinpath(*LAUNCHER_RELATIVE.parts)
+    launcher.parent.mkdir(parents=True)
+    shutil.copy2(ROOT.joinpath(*LAUNCHER_RELATIVE.parts), launcher)
+    authorization = project.joinpath(*AUTHORIZATION_RELATIVE.parts)
+    authorization.parent.mkdir(parents=True)
+    authorization.write_text("{}\n", encoding="utf-8")
+    return launcher
+
+
+def _host_lock_test_tools(tmp_path: Path) -> tuple[Path, Path]:
+    fake_bin = tmp_path / "host-lock-bin"
+    fake_bin.mkdir()
+    hostname = fake_bin / "hostname"
+    hostname.write_text(
+        "#!/bin/sh\n"
+        "if [ \"${1:-}\" = \"-I\" ]; then\n"
+        "  echo 100.94.81.39\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    hostname.chmod(0o755)
+    flock = fake_bin / "flock"
+    flock.write_text(
+        f"#!{sys.executable}\n"
+        "import fcntl\n"
+        "import sys\n"
+        "fd = int(sys.argv[-1])\n"
+        "try:\n"
+        "    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "except BlockingIOError:\n"
+        "    raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    flock.chmod(0o755)
+    controller = tmp_path / "host-lock-controller"
+    controller.write_text(
+        "#!/bin/sh\n"
+        "if [ \"${1:-}\" = \"-\" ]; then\n"
+        "  exit 0\n"
+        "fi\n"
+        ": >\"$HOST_LOCK_TEST_READY\"\n"
+        "while [ ! -e \"$HOST_LOCK_TEST_RELEASE\" ]; do\n"
+        "  sleep 0.02\n"
+        "done\n",
+        encoding="utf-8",
+    )
+    controller.chmod(0o755)
+    return fake_bin, controller
+
+
+def test_irregular_launcher_rejects_an_unsafe_xdg_runtime_before_authorization(
+    tmp_path: Path,
+) -> None:
+    launcher = _copy_irregular_server_launcher(tmp_path / "snapshot")
+    runtime = (tmp_path / "unsafe-xdg-runtime").resolve()
+    runtime.mkdir(mode=0o700)
+    runtime.chmod(0o755)
+
+    completed = subprocess.run(
+        [str(launcher), "run"],
+        text=True,
+        capture_output=True,
+        check=False,
+        env={
+            **os.environ,
+            "CAMPAIGN_PYTHON": sys.executable,
+            "XDG_RUNTIME_DIR": str(runtime),
+        },
+    )
+
+    assert completed.returncode == 2
+    assert "XDG_RUNTIME_DIR debe tener modo 0700" in completed.stderr
+    assert not launcher.parents[1].joinpath(*OFFICIAL_CAMPAIGN_RELATIVE.parts).exists()
+
+
+def test_irregular_launcher_rejects_a_symbolic_xdg_runtime(
+    tmp_path: Path,
+) -> None:
+    launcher = _copy_irregular_server_launcher(tmp_path / "snapshot")
+    runtime = (tmp_path / "real-xdg-runtime").resolve()
+    runtime.mkdir(mode=0o700)
+    symbolic_runtime = tmp_path / "symbolic-xdg-runtime"
+    symbolic_runtime.symlink_to(runtime, target_is_directory=True)
+
+    completed = subprocess.run(
+        [str(launcher), "run"],
+        text=True,
+        capture_output=True,
+        check=False,
+        env={
+            **os.environ,
+            "CAMPAIGN_PYTHON": sys.executable,
+            "XDG_RUNTIME_DIR": str(symbolic_runtime),
+        },
+    )
+
+    assert completed.returncode == 2
+    assert "XDG_RUNTIME_DIR no puede ser un enlace simbólico" in completed.stderr
+
+
+def test_irregular_launcher_holds_one_global_lock_across_snapshots_and_exec(
+    tmp_path: Path,
+) -> None:
+    first_launcher = _copy_irregular_server_launcher(tmp_path / "snapshot-a")
+    second_launcher = _copy_irregular_server_launcher(tmp_path / "snapshot-b")
+    fake_bin, controller = _host_lock_test_tools(tmp_path)
+    xdg_runtime = (tmp_path / "xdg-runtime").resolve()
+    xdg_runtime.mkdir(mode=0o700)
+    ready = tmp_path / "first-ready"
+    release = tmp_path / "release-first"
+    environment = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "CAMPAIGN_PYTHON": str(controller),
+        "HOST_LOCK_TEST_READY": str(ready),
+        "HOST_LOCK_TEST_RELEASE": str(release),
+        "XDG_RUNTIME_DIR": str(xdg_runtime),
+    }
+    first = subprocess.Popen(
+        [str(first_launcher), "run"],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=environment,
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        while not ready.exists() and first.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if not ready.exists():
+            stdout, stderr = first.communicate(timeout=1.0)
+            pytest.fail(
+                "the first snapshot did not reach its exec'ed campaign process: "
+                f"stdout={stdout!r}, stderr={stderr!r}"
+            )
+
+        blocked = subprocess.run(
+            [str(second_launcher), "run"],
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=5.0,
+            env={
+                **environment,
+                "HOST_LOCK_TEST_READY": str(tmp_path / "second-ready"),
+            },
+        )
+
+        assert blocked.returncode == 2
+        assert "ya existe otra campaña 3D activa en este host" in blocked.stderr
+        assert not second_launcher.parents[1].joinpath(
+            *OFFICIAL_CAMPAIGN_RELATIVE.parts
+        ).exists()
+        lock_file = xdg_runtime / "delaunay_mesher_irregular_3d_campaign.lock"
+        assert lock_file.is_file()
+        assert lock_file.stat().st_mode & 0o777 == 0o600
+    finally:
+        release.touch()
+        try:
+            stdout, stderr = first.communicate(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            first.terminate()
+            stdout, stderr = first.communicate(timeout=5.0)
+    assert first.returncode == 0, (stdout, stderr)
+
+    released = subprocess.run(
+        [str(second_launcher), "run"],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=5.0,
+        env={
+            **environment,
+            "HOST_LOCK_TEST_READY": str(tmp_path / "released-ready"),
+        },
+    )
+    assert released.returncode == 0, released.stderr

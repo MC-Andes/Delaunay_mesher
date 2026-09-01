@@ -25,13 +25,16 @@ Los cambios notables se documentan aquí siguiendo
   distintas y deben reproducirse desde su commit original.
 - El backend 3D acepta directamente la inicialización certificada a escala
   `1.0` y no la degrada mediante una dinámica innecesaria. La estrategia
-  `deterministic_global_layers_maxrect` reemplaza la partición guillotina y
-  elimina el fallback de crecimiento SAT: capas disjuntas en Y y rectángulos
-  libres máximos en X-Z producen cero contactos por construcción. Registra por
-  separado `pybullet_worker_executed=false`, `sqp_worker_executed=false`, el
-  cortocircuito `already_separated` y versiones ejecutadas nulas. La identidad
-  observable pasa a `pybullet_sqp_exact/4` y exige una autorización nueva, sin
-  alterar evidencia histórica.
+  `deterministic_maximal_empty_boxes_3d` mantiene una representación global de
+  cajas vacías solapantes, resta cada slot de todas las cajas intersectadas y
+  elimina planos de corte irreversibles. La ruta productiva ya no ejecuta
+  capas/MaxRects, particiones guillotina, reinicios ni crecimiento SAT como
+  fallback. Registra por separado `pybullet_worker_executed=false`,
+  `sqp_worker_executed=false`, el cortocircuito `already_separated` y versiones
+  ejecutadas nulas. La identidad observable pasa a `pybullet_sqp_exact/5` y
+  exige autorizaciones nuevas, sin alterar evidencia histórica.
+- La puerta progresiva 3D incorpora `CA4_A2_G1_R01` y el launcher usa un lock
+  global del host para impedir campañas duplicadas desde checkouts distintos.
 
 ### Removed
 

@@ -3,8 +3,8 @@
 > **Actualización 2026-09-01:** las secciones históricas inferiores describen
 > evidencia anterior y no autorizan una campaña nueva. El trabajo local actual
 > incorpora subsemillas por `particle_id`, diversidad por huella, validación de
-> orientación/aspecto con cierre seguro, una puerta real de 1.000 formas, seis
-> casos progresivos por dimensión, comparación v2–v3 e inicializadores que
+> orientación/aspecto con cierre seguro, una puerta real de 1.000 formas, siete
+> casos progresivos 3D y seis 2D, comparación v2–v3 e inicializadores que
 > exigen cero contactos. El alcance vigente es **144 casos: 72 2D + 72 3D**.
 > Las salidas oficiales son `output/external_campaign_2d_randomized_v3_irregular`
 > y `output/external_campaign_3d_w100_randomized_v3_irregular`; la referencia
@@ -14,22 +14,24 @@
 > Tailscale efectiva y sellada `100.94.81.39`) con
 > `IRREGULAR_REMOTE_EXECUTION=1 scripts/run_irregular_progressive_gates_3d.sh`
 > y `IRREGULAR_2D_REMOTE_EXECUTION=1 scripts/run_irregular_progressive_gates_2d.sh`.
-> Hasta que ambas geometrías, los doce canarios y las dos autorizaciones pasen,
+> Hasta que ambas geometrías, los trece canarios y las dos autorizaciones pasen,
 > las puertas permanecen cerradas y no se deben iniciar las campañas completas.
 >
 > **Cierre causal posterior:** el costo extremo no se resolvió tanteando escalas
-> ni pasos. El inicializador guillotina fragmentaba el dominio y fallaba en el
-> grano 936 aunque quedaba 2,3046 veces el volumen mínimo pendiente. El backend
-> `pybullet_sqp_exact/4` lo reemplaza por
-> `deterministic_global_layers_maxrect`, elimina el fallback iterativo y exige
-> su certificado estructural completo. En el snapshot aislado final, CA2
-> completó 480/480 en 8 capas y CA4 1.678/1.678 en 18 capas; ambos terminaron a
-> escala 1,0, cuatro métricas cero, SAT e identidad válidos y sin workers. CA4
-> tardó 42,006 s en backend y 69,071 s de extremo a extremo. La suite final dio
-> `810 passed, 18 skipped`, cobertura 79,73 %. Las salidas oficiales siguen
-> ausentes: faltan únicamente publicar/sincronizar este código, ejecutar las
-> doce puertas progresivas y emitir las dos autorizaciones antes de las 144
-> campañas.
+> ni pasos. `/4` eliminó el SQP patológico con capas/MaxRects, pero la campaña
+> completa reveló un segundo contraejemplo en `CA4_A2_G1_R01`: falló en el rango
+> 287 aunque las AABB mínimas pendientes sumaban solo 14.903 mm³ y quedaban
+> 247.315 mm³ libres, una razón de 16,595. La causa era fragmentación, no falta
+> de volumen ni costo SAT. El backend vigente `pybullet_sqp_exact/5` usa
+> exclusivamente `deterministic_maximal_empty_boxes_3d`: resta cada slot de
+> todas las cajas libres que intersecta, poda contenidos y conserva una
+> representación global solapante. No ejecuta capas, guillotina, reinicios,
+> PyBullet ni SQP como rescate. El prototipo y la integración Python 3.12
+> completaron `CA4_A2_G1_R01` (721/721) y `CA4_A3_G4_R03` (1.678/1.678), con
+> todas las parejas AABB/SAT válidas, escala 1,0 y cuatro métricas cero; la
+> prueba integrada conjunta tardó 88,18 s y usó como máximo unos 102 MB. Las
+> evidencias `/4` fallidas se preservaron como diagnóstico y las nuevas puertas
+> y autorizaciones `/5` deben emitirse antes de las 144 campañas.
 
 **Fecha de corte:** 2026-08-31, zona horaria America/Bogota  
 **Estado del trabajo:** diagnóstico e implementación cerrados; no hay campaña oficial activa  
