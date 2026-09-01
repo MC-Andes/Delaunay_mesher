@@ -1,49 +1,38 @@
 # Relevo técnico: campañas emparejadas de poliedros irregulares 2D y 3D
 
-> **Actualización 2026-09-01:** las secciones históricas inferiores describen
-> evidencia anterior y no autorizan una campaña nueva. El trabajo local actual
-> incorpora subsemillas por `particle_id`, diversidad por huella, validación de
-> orientación/aspecto con cierre seguro, una puerta real de 1.000 formas, siete
-> casos progresivos 3D y seis 2D, comparación v2–v3 e inicializadores que
-> exigen cero contactos. El alcance vigente es **144 casos: 72 2D + 72 3D**.
-> Las salidas oficiales son `output/external_campaign_2d_randomized_v3_irregular`
-> y `output/external_campaign_3d_w100_randomized_v3_irregular`; la referencia
-> `external_campaign_3d_w100_randomized_v2` tiene inventario externo SHA-256
-> `25fb6d36...434e7b` y permanece intacta. Las nuevas puertas todavía deben
-> ejecutarse en `solarlivinglabx` (acceso SSH `100.94.81.38`, identidad
-> Tailscale efectiva y sellada `100.94.81.39`) con
-> `IRREGULAR_REMOTE_EXECUTION=1 scripts/run_irregular_progressive_gates_3d.sh`
-> y `IRREGULAR_2D_REMOTE_EXECUTION=1 scripts/run_irregular_progressive_gates_2d.sh`.
-> Hasta que ambas geometrías, los trece canarios y las dos autorizaciones pasen,
-> las puertas permanecen cerradas y no se deben iniciar las campañas completas.
+> **Actualización 2026-09-01:** las secciones históricas inferiores no autorizan
+> ejecuciones nuevas. El alcance vigente sigue siendo **144 casos: 72 2D + 72
+> 3D**, exclusivamente irregulares. La campaña 2D `/6` completó 72/72 válidos;
+> su resumen tiene SHA-256
+> `b4d56fa5fda95a81e227b7a41161be8e7f2b17769161e14e17c24b35338e1a6e`.
+> La campaña 3D `/6` completó 58 casos y se detuvo de forma segura en el caso 59,
+> `CA4_A1_G4_R02`; esa salida parcial permanece intacta en el snapshot remoto
+> `/home/useche/Delaunay_mesher_irregular_144_v7`. La referencia histórica v2
+> conserva inventario SHA-256
+> `25fb6d36c7ddbec186f6b733ceb9e5f25c82accedf704b9667f5aae124434e7b`.
 >
-> **Cierre causal posterior:** el costo extremo no se resolvió tanteando escalas
-> ni pasos. `/4` eliminó el SQP patológico con capas/MaxRects, pero la campaña
-> completa reveló un segundo contraejemplo en `CA4_A2_G1_R01`: falló en el rango
-> 287 aunque las AABB mínimas pendientes sumaban solo 14.903 mm³ y quedaban
-> 247.315 mm³ libres, una razón de 16,595. La causa era fragmentación, no falta
-> de volumen ni costo SAT. `/5`, que usaba MEB como ruta única, queda preservado
-> como historia de puerta fallida y no autoriza campañas. El backend vigente
-> `pybullet_sqp_exact/6` ejecuta exactamente una pasada
-> `deterministic_global_layers_maxrect` y, sólo ante su agotamiento estructural
-> certificado, exactamente una pasada `deterministic_maximal_empty_boxes_3d`.
-> No contiene guillotina, reinicios, PyBullet ni SQP como rescate. El prototipo
-> y la integración Python 3.12
-> completaron `CA4_A2_G1_R01` (721/721) y `CA4_A3_G4_R03` (1.678/1.678), con
-> todas las parejas AABB/SAT válidas, escala 1,0 y cuatro métricas cero; la
-> prueba integrada conjunta tardó 88,18 s y usó como máximo unos 102 MB. La
-> matriz independiente de siete canarios aprobó 7/7 con repeticiones
-> deterministas; artefacto
-> `/home/useche/delaunay_scratch/meb_policy_matrix_20260901T_new/portfolio_matrix.json`,
-> SHA-256 `3290fe703f08493509d9de5a0b4eed5a4a232c8bb0ff75f5d067f3c12e4ede97`.
-> El reporte causal del portafolio es
-> `/home/useche/delaunay_scratch/ca4_a2_g4_r01_meb_causal_20260901/pure_layers_then_meb_seven_canaries_v1.json`,
-> SHA-256 `65800168bcbf37b5ff443a122727eb640b61ed6c5c65e631eb8c4471bb82ab8f`.
-> Las evidencias `/4` y `/5` fallidas se preservan como diagnóstico; las nuevas
-> puertas y autorizaciones `/6` deben emitirse antes de las 144 campañas.
+> **Cierre causal:** la irregularidad aumentó el volumen de las AABB orientadas,
+> pero el fallo extremo no era falta de volumen ni costo SAT. Tras capas quedaba
+> 12,73 veces el volumen mínimo pendiente y tras MEB 6,18 veces. `/6` descartaba
+> 1.559 colocaciones válidas y reiniciaba MEB desde cero; aun así sólo alcanzó
+> 1.426/1.678. Conservar todo el prefijo resolvía G4, pero encerraba dos
+> partículas en un canario G1. La causa exacta era la fragmentación creada por
+> la capa terminal.
+>
+> El backend local vigente `pybullet_sqp_exact/7` ejecuta capas una vez y, sólo
+> ante agotamiento certificado, congela todas las capas inferiores, revierte la
+> capa terminal completa, reconstruye exactamente el espacio libre y ejecuta
+> una sola continuación residual. No existe MEB desde cero, guillotina, barrido
+> de parámetros ni reinicio. La política pasó 27/27 casos donde `/6` agotó capas,
+> con escala 1,0, SAT exacto, cero contactos y tiempos de continuación de
+> 3,53–31,55 s. Matriz SHA-256
+> `f30d1f40f499aad0b48c6cbc9813bd2ff09bfb94c3f1d5e1e3c8d5815990996f`.
+> La puerta 3D ahora contiene nueve canarios y la 2D seis. Todo cambio `/7`
+> invalida las autorizaciones `/6`; deben crearse un snapshot remoto limpio,
+> repetir ambas puertas y ejecutar ambas campañas sin mezclar resultados.
 
-**Fecha de corte:** 2026-08-31, zona horaria America/Bogota  
-**Estado del trabajo:** diagnóstico e implementación cerrados; no hay campaña oficial activa  
+**Fecha de corte:** 2026-09-01, zona horaria America/Bogota
+**Estado del trabajo:** integración `/7` en verificación; campañas `/6` preservadas
 **Repositorio local:** `/Users/nuseche/Desktop/Delaunay_mesher`  
 **Repositorio remoto aislado de ejecución:** `useche@100.94.81.38:/home/useche/Delaunay_mesher_irregular_dev`
 **Repositorio histórico que no debe tocarse:** `useche@100.94.81.38:/home/useche/Delaunay_mesher_3d_campaign`

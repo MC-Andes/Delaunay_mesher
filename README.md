@@ -143,24 +143,26 @@ cuartiles de tamaño y octantes, ocupación y variación volumétrica de la mall
 productivo alternativo. Antes de cualquier dinámica, la estrategia
 `deterministic_global_layers_maxrect` hace una única pasada de capas Y con
 MaxRects X-Z. Sólo si esa pasada termina con el diagnóstico certificado
-`global_layers_maxrect_exhausted`, una única pasada
-`deterministic_maximal_empty_boxes_3d` resta cada AABB orientada ampliada de
-todas las cajas vacías máximas que intersecta. Las cajas libres MEB pueden
-solaparse y se podan si son degeneradas, duplicadas o están contenidas. No hay
-guillotina, reinicios ni rescates aleatorios, PyBullet, SQP o crecimiento SAT.
-El reporte sella el orden del portafolio, la estrategia elegida, uno o dos
-intentos estructurales y, cuando gana MEB, el agotamiento previo de capas ligado
-al mismo caso y dominio. La separación queda garantizada por construcción y
-las cuatro métricas deben ser exactamente nulas.
-La matriz de siete canarios confirmó que capas resolvió cinco y MEB sólo los
-dos G1 densos, incluido `CA4_A2_G1_R01`, con cero ejecuciones guillotina. El
-artefacto causal `pure_layers_then_meb_seven_canaries_v1.json` tiene SHA-256
-`65800168bcbf37b5ff443a122727eb640b61ed6c5c65e631eb8c4471bb82ab8f`.
+`global_layers_maxrect_exhausted`, la estrategia
+`deterministic_terminal_layer_exact_continuation` congela todas las capas
+inferiores, revierte exactamente la capa terminal completa, reconstruye el
+espacio libre restando los slots congelados y coloca una sola vez el conjunto
+residual. No descarta todo el prefijo ni ejecuta MEB desde cero. Tampoco hay
+guillotina, parámetros de rescate, reinicios, PyBullet, SQP o crecimiento SAT.
+El reporte sella la capa revertida, los conteos congelado/revertido/residual, el
+SHA-256 de las poses congeladas, la reconstrucción exacta y uno o dos intentos
+estructurales. La separación queda garantizada por construcción y las cuatro
+métricas deben ser exactamente nulas.
+
+La política pasó los 27/27 casos observados que agotaban capas, con escala 1,0,
+SAT exacto y cero contactos. El barrido está sellado por SHA-256
+`f30d1f40f499aad0b48c6cbc9813bd2ff09bfb94c3f1d5e1e3c8d5815990996f`.
 Ese certificado se conserva: PyBullet y el worker QP se omiten, el terminador
 registra `already_separated` y SAT independiente decide la aceptación. Las rutas
 aisladas siguen configuradas y sondeadas para ligar el entorno, pero una etapa
 omitida conserva versiones ejecutadas en `null`. El backend registra este
-contrato observable como `pybullet_sqp_exact/6`.
+contrato observable como `pybullet_sqp_exact/7`. La ruta `/6`, que reiniciaba
+MEB desde cero, se conserva únicamente como historia de una campaña detenida.
 
 Este motor trabaja con cierre seguro: una campaña completa o reanudada exige
 una autorización válida de puerta E y métricas finales de contacto exactamente
@@ -223,9 +225,9 @@ python -m external_postprocess.cli generate-campaign \
 ```
 
 Cada dimensión comienza por 1.000 formas y un montaje de 50 granos. La puerta
-3D ejecuta siete casos independientes, incluidos el caso CA4/G1 sensible al
-runtime y los seis controles de cobertura anteriores; la puerta 2D conserva
-sus seis casos. Las ejecuciones pesadas están bloqueadas salvo que se
+3D ejecuta nueve casos independientes, incluidos `CA4_A1_G4_R02`, que detuvo
+`/6`, y `CA4_A3_G2_R02`, que cubre la continuación A3 costosa; la puerta 2D
+conserva sus seis casos. Las ejecuciones pesadas están bloqueadas salvo que se
 habiliten explícitamente en `solarlivinglabx`. El acceso SSH conservado es
 `100.94.81.38`, mientras que la identidad Tailscale verificada por el propio
 servidor es `100.94.81.39`; los lanzadores sellan esta última:

@@ -1,7 +1,7 @@
 """Autorización con cierre seguro para la campaña 3D exclusivamente irregular.
 
 La autorización de la campaña histórica no es válida aquí. Este módulo vuelve
-a auditar la puerta de 1.000 formas, su montaje y siete casos progresivos, liga
+a auditar la puerta de 1.000 formas, su montaje y nueve casos progresivos, liga
 el permiso al hash exacto de configuración/código y a los workers aislados, y
 solo permite la selección completa de 72 casos en el directorio oficial
 irregular.
@@ -468,8 +468,8 @@ def _validate_solver_provenance(
         "deterministic_global_layers_maxrect": (
             "certified_zero_contact_global_layers_maxrect"
         ),
-        "deterministic_maximal_empty_boxes_3d": (
-            "certified_zero_contact_maximal_empty_boxes_3d"
+        "deterministic_terminal_layer_exact_continuation": (
+            "certified_zero_contact_terminal_layer_exact_continuation"
         ),
     }
     initialization_strategy = (

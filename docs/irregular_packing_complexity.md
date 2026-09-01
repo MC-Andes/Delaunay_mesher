@@ -27,14 +27,14 @@ embargo, la campaña completa encontró un segundo contraejemplo: sus capas
 MaxRects fallaron en `CA4_A2_G1_R01` por fragmentación aunque sobraba 16,595
 veces el volumen AABB mínimo pendiente.
 
-El backend vigente `/6` conserva primero la pasada barata y certificable
+El backend vigente `/7` conserva primero la pasada barata y certificable
 `deterministic_global_layers_maxrect`. Sólo ante su agotamiento estructural
-ejecuta una vez `deterministic_maximal_empty_boxes_3d`, donde cada slot se resta
-de todas las cajas libres que intersecta y se podan cajas degeneradas,
-duplicadas o contenidas. Las cajas libres pueden solaparse, por lo que no
-conservan planos de corte históricos. No se ejecutan guillotina, reinicios,
-PyBullet ni SQP como rescate. Si ambas construcciones se agotan, el caso falla
-de forma cerrada con los dos reportes estructurales.
+congela todas las capas inferiores, revierte la capa terminal completa y
+ejecuta una vez `deterministic_terminal_layer_exact_continuation` sobre las
+partículas revertidas y todavía no colocadas. El espacio libre se reconstruye
+restando los slots congelados de todas las cajas que intersectan. No se ejecuta
+MEB desde cero, guillotina, reinicios, PyBullet ni SQP como rescate. Si la única
+continuación se agota, el caso falla de forma cerrada con ambos reportes.
 
 Esa corrección reveló dos problemas del primer inicializador guillotina. Primero,
 puntuaba exhaustivamente seis cortes para cada terna
@@ -667,7 +667,7 @@ campaña autorizable: imponía el costo de la representación MEB también a los
 casos que capas/MaxRects ya resolvía directamente. Esa evidencia se conserva
 como diagnóstico, no como puerta vigente.
 
-## Portafolio estructural acotado `/6`
+## Portafolio estructural acotado `/6` (historia de campaña fallida)
 
 La corrección productiva es un portafolio fijo, no una búsqueda de parámetros:
 
@@ -691,9 +691,45 @@ elegida, el conteo estructural exacto (uno o dos), 24 orientaciones candidatas,
 cero reinicios y, cuando gana MEB, el fallo de capas con su rango, partículas
 colocadas, altura usada/restante, dominio y tolerancias.
 
+Los siete canarios no cubrieron toda la fragmentación posible. La campaña `/6`
+completó 58 casos y se detuvo de forma segura en el caso 59,
+`CA4_A1_G4_R02`: capas colocó 1.559/1.678 partículas y MEB desde cero sólo
+1.426/1.678. No faltaba volumen: quedaban 12,73 veces el volumen AABB mínimo
+pendiente tras capas y 6,18 veces tras MEB. Cambiar el eje de capas o ampliar
+orientaciones empeoró el rango. El diagnóstico causal está sellado por SHA-256
+`e8de1c6b3f331745b9abcc9337cb98374cea5ddde0cb0845b4ec69944cf15bc8`.
+
+## Continuación de capa terminal `/7`
+
+Conservar todo el prefijo resolvió G4, pero en G1 dejó 2/721 partículas sin
+colocar. La causa era la barrera geométrica creada por la capa terminal. `/7`
+aplica una única relajación derivada de esa estructura:
+
+1. ejecuta capas/MaxRects una vez;
+2. ante agotamiento certificado, identifica la capa de mayor `lower`;
+3. congela todas las demás colocaciones y sella sus poses con SHA-256;
+4. revierte la capa terminal completa;
+5. reconstruye exactamente el espacio libre restando los slots congelados;
+6. coloca una vez el residual revertido/no colocado con cajas vacías máximas.
+
+No existe un parámetro de número de capas, una secuencia de tanteos ni una ruta
+MEB global. El caso degenerado sin ninguna colocación congelada se rechaza. La
+política pasó los 27/27 casos de `/6` que habían agotado capas, con escala 1,0,
+SAT exacto, preservación rígida, cero contactos y continuaciones de
+3,53–31,55 s. Evidencia:
+
+- investigación causal, SHA-256
+  `5c2e3b02fc96232308fe2e64dc1ad6a173c8d5bd66f29df69f10c8739db3c462`;
+- barrido 27/27, SHA-256
+  `f30d1f40f499aad0b48c6cbc9813bd2ff09bfb94c3f1d5e1e3c8d5815990996f`;
+- ocho canarios deterministas, SHA-256
+  `4735f8a54b093985e0e148875a5420f67fd00da1f7c6655ece3bb517ad5ed3f8`;
+- canario adicional `CA4_A3_G2_R02`, SHA-256
+  `7cf06e54e1adbd08d2a0f1331855ec34197fc19bd6c1c33fb48e40acc8e754bf`.
+
 Antes de una nueva campaña corresponde:
 
-- ejecutar siete puertas progresivas 3D y seis 2D, y ligar cada
+- ejecutar nueve puertas progresivas 3D y seis 2D, y ligar cada
   autorización al mismo bundle/configuración;
 - rechazar manifiestos, canarios, workers, métricas o raíces que cambien después
   de autorizar;

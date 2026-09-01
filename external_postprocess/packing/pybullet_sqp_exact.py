@@ -54,13 +54,13 @@ from .sqp_exact_finish import (
 
 
 BACKEND_FORMAT_VERSION = 1
-BACKEND_ALGORITHM_VERSION = "pybullet_sqp_exact/6"
+BACKEND_ALGORITHM_VERSION = "pybullet_sqp_exact/7"
 _CERTIFIED_SLOT_INITIALIZERS = {
     "deterministic_global_layers_maxrect": (
         "certified_zero_contact_global_layers_maxrect"
     ),
-    "deterministic_maximal_empty_boxes_3d": (
-        "certified_zero_contact_maximal_empty_boxes_3d"
+    "deterministic_terminal_layer_exact_continuation": (
+        "certified_zero_contact_terminal_layer_exact_continuation"
     ),
 }
 
@@ -373,8 +373,9 @@ def _initial_separated_state(
     """Construye un estado inicial certificado sin contactos ni paredes.
 
     El portafolio aprobado intenta una vez capas/MaxRects y, únicamente ante su
-    agotamiento estructural certificado, una vez cajas vacías máximas. Nunca
-    deriva a guillotina, reinicios, física, tanteos SAT ni cambios de geometría.
+    agotamiento estructural certificado, revierte la capa terminal y continúa
+    una vez sobre el espacio residual exacto. Conserva las demás capas y nunca
+    deriva a reinicios globales, física, tanteos ni cambios de geometría.
     """
 
     lower, upper = box_bounds(box, 3)

@@ -188,7 +188,7 @@ def test_backend_runs_only_the_two_validated_kernels_and_reports_exact_acceptanc
     ]
     assert calls[0][4]["terminal_scale_policy"] == "full_scale_first"
     assert result.report["success"] is True
-    assert result.report["algorithm_version"] == "pybullet_sqp_exact/6"
+    assert result.report["algorithm_version"] == "pybullet_sqp_exact/7"
     assert result.report["production_backend_registered"] is True
     assert result.report["initialization"]["strategy"] == (
         "deterministic_global_layers_maxrect"

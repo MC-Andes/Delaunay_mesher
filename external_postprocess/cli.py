@@ -375,8 +375,8 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
         "deterministic_global_layers_maxrect": (
             "certified_zero_contact_global_layers_maxrect"
         ),
-        "deterministic_maximal_empty_boxes_3d": (
-            "certified_zero_contact_maximal_empty_boxes_3d"
+        "deterministic_terminal_layer_exact_continuation": (
+            "certified_zero_contact_terminal_layer_exact_continuation"
         ),
     }
     initialization_strategy = (

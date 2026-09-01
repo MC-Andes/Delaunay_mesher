@@ -277,9 +277,9 @@ def _fixture_repository(
                     "strategy": "deterministic_global_layers_maxrect",
                     "portfolio_order": [
                         "deterministic_global_layers_maxrect",
-                        "deterministic_maximal_empty_boxes_3d",
+                        "deterministic_terminal_layer_exact_continuation",
                     ],
-                    "portfolio_policy": "one_global_layers_maxrect_then_one_maximal_empty_boxes_only_after_certified_layer_exhaustion",
+                    "portfolio_policy": "one_global_layers_maxrect_then_one_terminal_layer_exact_continuation_after_certified_layer_exhaustion",
                     "selected_strategy": "deterministic_global_layers_maxrect",
                     "structural_attempt_count": 1,
                     "preceding_certified_layer_failure": None,

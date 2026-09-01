@@ -80,16 +80,17 @@ predeterminado y no se cambia silenciosamente.
 
 El backend no entrega a PyBullet una población penetrada ni una población ya
 resuelta. Ejecuta una sola pasada `deterministic_global_layers_maxrect`; sólo su
-agotamiento estructural certificado habilita una sola pasada
-`deterministic_maximal_empty_boxes_3d`. MEB mantiene cajas vacías máximas que
-pueden solaparse: cada slot se resta de todas las cajas que intersecta y luego
-se eliminan cajas degeneradas, duplicadas o contenidas. Así no se imponen planos
-de corte irreversibles y la ausencia de intersecciones AABB es una propiedad de
-la construcción, no el resultado de tantear escalas. No existen fallbacks
-productivos de guillotina, reinicio o `sat_separated_growth`. El reporte conserva
-el orden del portafolio, su ganador, uno o dos intentos estructurales y el fallo
-previo de capas cuando gana MEB, además de las cuatro métricas iniciales nulas y
-la omisión verificable de los workers que ya no pueden mejorar ese estado.
+agotamiento estructural certificado habilita
+`deterministic_terminal_layer_exact_continuation`. Esta ruta congela todas las
+capas inferiores, revierte exactamente la capa de mayor coordenada inferior y
+reconstruye el espacio residual restando cada slot congelado de todas las cajas
+libres que intersecta. Después coloca una sola vez las partículas revertidas y
+no colocadas. No reinicia MEB desde el dominio vacío, no tantea escalas y no
+contiene rutas productivas de guillotina, reinicio o `sat_separated_growth`.
+El reporte conserva uno o dos intentos, el fallo de capas, las cotas de la capa
+terminal, los conteos congelado/revertido/residual, el SHA-256 de las poses
+congeladas y la reconstrucción exacta, además de las cuatro métricas iniciales
+nulas y la omisión verificable de workers que ya no pueden mejorar ese estado.
 
 Este cambio altera deliberadamente las geometrías obtenidas con semillas
 anteriores en los flujos de generación directa. Para reproducir evidencia

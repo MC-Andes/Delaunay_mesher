@@ -42,7 +42,7 @@ def _production_mapping(*, dimension: int = 3) -> dict[str, object]:
 def _valid_terminal_report() -> dict[str, object]:
     report: dict[str, object] = {
         "backend": "pybullet_sqp_exact",
-        "algorithm_version": "pybullet_sqp_exact/6",
+        "algorithm_version": "pybullet_sqp_exact/7",
         "success": True,
         "particle_count": 1,
         "requested_count": 1,
@@ -68,9 +68,9 @@ def _valid_terminal_report() -> dict[str, object]:
                 "strategy": "deterministic_global_layers_maxrect",
                 "portfolio_order": [
                     "deterministic_global_layers_maxrect",
-                    "deterministic_maximal_empty_boxes_3d",
+                    "deterministic_terminal_layer_exact_continuation",
                 ],
-                "portfolio_policy": "one_global_layers_maxrect_then_one_maximal_empty_boxes_only_after_certified_layer_exhaustion",
+                "portfolio_policy": "one_global_layers_maxrect_then_one_terminal_layer_exact_continuation_after_certified_layer_exhaustion",
                 "selected_strategy": "deterministic_global_layers_maxrect",
                 "structural_attempt_count": 1,
                 "preceding_certified_layer_failure": None,
@@ -341,12 +341,22 @@ def test_production_terminal_report_accepts_only_exact_zero_evidence():
         (
             "initialization",
             "strategy",
+            "deterministic_maximal_empty_boxes_3d",
+        ),
+        (
+            "initialization",
+            "strategy",
             "sat_separated_growth",
         ),
         (
             "pipeline",
             "initializer",
             "certified_zero_contact_slots_or_sat_growth",
+        ),
+        (
+            "pipeline",
+            "initializer",
+            "certified_zero_contact_maximal_empty_boxes_3d",
         ),
     ),
 )
@@ -359,6 +369,14 @@ def test_production_terminal_report_rejects_legacy_initializer_contract(
     report[section][field] = legacy_value
 
     with pytest.raises(ValidationError, match="rechazado antes de exportar"):
+        cli_module._validate_pybullet_sqp_exact_report(report)
+
+
+def test_production_terminal_report_rejects_algorithm_version_6() -> None:
+    report = _valid_terminal_report()
+    report["algorithm_version"] = "pybullet_sqp_exact/6"
+
+    with pytest.raises(ValidationError, match="algorithm_version"):
         cli_module._validate_pybullet_sqp_exact_report(report)
 
 

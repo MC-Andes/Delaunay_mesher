@@ -1,11 +1,10 @@
-"""Inicialización 3D certificada mediante cajas vacías máximas solapantes.
+"""Inicialización 3D certificada por capas y continuación residual exacta.
 
-Cada AABB orientada se centra en un ``slot`` ampliado por la separación pedida.
-Al ocuparlo se resta de *todas* las cajas libres que intersecta, se generan
-hasta seis restos axiales y se podan degenerados, duplicados y contenidos. Las
-cajas libres pueden solaparse, pero ninguna contiene volumen ocupado; esta es
-la generalización tridimensional de MaxRects y evita los planos de corte
-irreversibles de una partición guillotina.
+La ruta primaria usa capas Y y MaxRects X-Z. Ante agotamiento certificado,
+congela todas las capas inferiores, revierte la capa terminal y reconstruye el
+espacio libre restando cada ``slot`` congelado de todas las cajas que intersecta.
+Las cajas libres pueden solaparse, pero ninguna contiene volumen ocupado; la
+continuación coloca una sola vez las partículas revertidas y no colocadas.
 
 El módulo sólo construye un estado inicial certificado. No mueve partículas
 mediante física, no optimiza penetraciones y no modifica ni escala geometrías.
@@ -40,13 +39,16 @@ _MEB_ORIENTATION_SUBSET = (
     "six_proper_axis_permutations_for_vertices_or_all_precomputed_extents"
 )
 _GLOBAL_LAYERS_STRATEGY = "deterministic_global_layers_maxrect"
+_TERMINAL_LAYER_CONTINUATION_STRATEGY = (
+    "deterministic_terminal_layer_exact_continuation"
+)
 _CERTIFIED_PORTFOLIO_ORDER = (
     _GLOBAL_LAYERS_STRATEGY,
-    _MEB_STRATEGY,
+    _TERMINAL_LAYER_CONTINUATION_STRATEGY,
 )
 _CERTIFIED_PORTFOLIO_POLICY = (
-    "one_global_layers_maxrect_then_one_maximal_empty_boxes_only_after_"
-    "certified_layer_exhaustion"
+    "one_global_layers_maxrect_then_one_terminal_layer_exact_continuation_"
+    "after_certified_layer_exhaustion"
 )
 _GLOBAL_LAYER_CORNER_POLICY = (
     "lower_xz_corner_with_height_slack_first_layer_candidate"
@@ -66,9 +68,16 @@ _FORBIDDEN_SLOT_GATE_RESCUE_KEY_TOKENS = (
 class IrregularSlotPackingError(ValueError):
     """Indica entrada inválida o agotamiento estructural del empaque certificado."""
 
-    def __init__(self, message: str, *, report: Mapping[str, Any] | None = None):
+    def __init__(
+        self,
+        message: str,
+        *,
+        report: Mapping[str, Any] | None = None,
+        partial_state: _LayerPackingPartialState | None = None,
+    ):
         super().__init__(message)
         self.report = dict(report or {})
+        self._partial_state = partial_state
 
 
 def _readonly_vector(value: object, name: str, *, positive: bool = False) -> np.ndarray:
@@ -271,6 +280,33 @@ class _Layer:
     lower: float
     height: float
     free_rectangles: list[_FreeRectangle]
+
+
+_PARTIAL_STATE_AUTHORITY = object()
+
+
+@dataclass(frozen=True)
+class _LayerPackingPartialState:
+    """Estado interno que liga el agotamiento a las colocaciones ya calculadas."""
+
+    authority: object
+    requests: tuple[IrregularSlotRequest, ...]
+    ranked: tuple[IrregularSlotRequest, ...]
+    candidate_map: Mapping[str, tuple[OrientedExtent, ...]]
+    packing_indices: Mapping[str, tuple[int, ...]]
+    placements: tuple[IrregularSlotPlacement, ...]
+    layer_bounds: tuple[tuple[float, float], ...]
+    box_lower: np.ndarray
+    box_upper: np.ndarray
+    slot_region_lower: np.ndarray
+    slot_region_upper: np.ndarray
+    separation: float
+    tolerance: float
+    coordinate_roundoff_tolerance: float
+    split_tolerance: float
+    orientation_candidates: int
+    minimum_requested_volume: float
+    failure_report: Mapping[str, Any]
 
 
 def _coerce_oriented_extent(item: object) -> OrientedExtent:
@@ -690,7 +726,7 @@ def global_layers_maxrect_failure_problems(
     separation: object,
     tolerance: object,
 ) -> tuple[str, ...]:
-    """Valida el agotamiento estructural que habilita la única pasada MEB."""
+    """Valida el agotamiento que habilita la única continuación terminal."""
 
     if not isinstance(report, Mapping):
         return ("preceding certified layer failure is missing",)
@@ -921,6 +957,192 @@ def global_layers_maxrect_failure_problems(
     return tuple(problems)
 
 
+def terminal_layer_exact_continuation_certificate_problems(
+    initialization: object,
+    *,
+    particle_count: object,
+    seed: object,
+    box_lower: object,
+    box_upper: object,
+    separation: object,
+    tolerance: object,
+) -> tuple[str, ...]:
+    """Valida geometría, contabilidad e identidad de la continuación terminal."""
+
+    if not isinstance(initialization, Mapping):
+        return ("initialization is not a mapping",)
+    gate = initialization.get("slot_capacity_gate")
+    if not isinstance(gate, Mapping):
+        return ("slot_capacity_gate is missing or is not a mapping",)
+
+    synthetic_gate = dict(gate)
+    synthetic_gate["strategy"] = _MEB_STRATEGY
+    synthetic_gate["maximal_empty_boxes_capacity_gate"] = True
+    synthetic_initialization = dict(initialization)
+    synthetic_initialization["slot_capacity_gate"] = synthetic_gate
+    problems = list(
+        maximal_empty_boxes_certificate_problems(
+            synthetic_initialization,
+            particle_count=particle_count,
+            seed=seed,
+            box_lower=box_lower,
+            box_upper=box_upper,
+            separation=separation,
+            tolerance=tolerance,
+        )
+    )
+
+    if gate.get("strategy") != _TERMINAL_LAYER_CONTINUATION_STRATEGY:
+        problems.append("slot_capacity_gate.strategy changed")
+    for name in (
+        "terminal_layer_selected_by_maximum_lower",
+        "frozen_placements_preserved",
+        "exact_free_space_reconstruction",
+        "terminal_layer_exact_continuation_capacity_gate",
+    ):
+        if gate.get(name) is not True:
+            problems.append(f"slot_capacity_gate.{name} is not true")
+
+    counts: dict[str, int] = {}
+    for name, minimum in (
+        ("frozen_placement_count", 1),
+        ("rolled_back_placement_count", 1),
+        ("residual_particle_count", 1),
+        ("continuation_free_box_count", 1),
+    ):
+        value = gate.get(name)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, np.integer))
+            or int(value) < minimum
+        ):
+            problems.append(f"slot_capacity_gate.{name} is invalid")
+        else:
+            counts[name] = int(value)
+
+    preceding = gate.get("preceding_certified_layer_failure")
+    preceding_placed = preceding.get("placed_count") if isinstance(preceding, Mapping) else None
+    frozen_count = counts.get("frozen_placement_count")
+    rolled_count = counts.get("rolled_back_placement_count")
+    residual_count = counts.get("residual_particle_count")
+    count_valid = (
+        isinstance(particle_count, (int, np.integer))
+        and not isinstance(particle_count, bool)
+        and int(particle_count) > 0
+    )
+    if (
+        frozen_count is None
+        or rolled_count is None
+        or isinstance(preceding_placed, bool)
+        or not isinstance(preceding_placed, (int, np.integer))
+        or frozen_count + rolled_count != int(preceding_placed)
+    ):
+        problems.append("terminal layer frozen/rolled accounting differs")
+    if (
+        frozen_count is None
+        or residual_count is None
+        or not count_valid
+        or residual_count != int(particle_count) - frozen_count
+    ):
+        problems.append("terminal layer residual accounting differs")
+    if residual_count is not None and rolled_count is not None and residual_count <= rolled_count:
+        problems.append("terminal layer residual does not include the unplaced tail")
+
+    digest = gate.get("frozen_placements_sha256")
+    if (
+        not isinstance(digest, str)
+        or len(digest) != 64
+        or any(character not in "0123456789abcdef" for character in digest)
+    ):
+        problems.append("slot_capacity_gate.frozen_placements_sha256 is invalid")
+
+    terminal_values: dict[str, float] = {}
+    for name in (
+        "terminal_layer_lower",
+        "terminal_layer_upper",
+        "terminal_layer_height",
+    ):
+        value = gate.get(name)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float, np.number))
+            or not math.isfinite(float(value))
+        ):
+            problems.append(f"slot_capacity_gate.{name} is invalid")
+        else:
+            terminal_values[name] = float(value)
+
+    lower = terminal_values.get("terminal_layer_lower")
+    upper = terminal_values.get("terminal_layer_upper")
+    height = terminal_values.get("terminal_layer_height")
+    expected_lower = _reported_vector3(box_lower)
+    expected_upper = _reported_vector3(box_upper)
+    separation_valid = (
+        isinstance(separation, (int, float, np.number))
+        and not isinstance(separation, bool)
+        and math.isfinite(float(separation))
+        and float(separation) >= 0.0
+    )
+    tolerance_valid = (
+        isinstance(tolerance, (int, float, np.number))
+        and not isinstance(tolerance, bool)
+        and math.isfinite(float(tolerance))
+        and float(tolerance) >= 0.0
+    )
+    scale = 1.0
+    if expected_lower is not None and expected_upper is not None:
+        scale = max(
+            scale,
+            float(np.max(np.abs(expected_lower))),
+            float(np.max(np.abs(expected_upper))),
+        )
+    bound_tolerance = max(
+        float(tolerance) if tolerance_valid else 0.0,
+        _EPS * scale,
+    )
+    slot_lower_y = (
+        None
+        if expected_lower is None or not separation_valid
+        else float(expected_lower[1]) + 0.5 * float(separation)
+    )
+    slot_upper_y = (
+        None
+        if expected_upper is None or not separation_valid
+        else float(expected_upper[1]) - 0.5 * float(separation)
+    )
+    preceding_used_height = (
+        preceding.get("used_layer_height") if isinstance(preceding, Mapping) else None
+    )
+    bounds_coherent = bool(
+        lower is not None
+        and upper is not None
+        and height is not None
+        and height > 0.0
+        and math.isclose(
+            upper - lower,
+            height,
+            rel_tol=0.0,
+            abs_tol=bound_tolerance,
+        )
+        and slot_lower_y is not None
+        and slot_upper_y is not None
+        and lower >= slot_lower_y - bound_tolerance
+        and upper <= slot_upper_y + bound_tolerance
+        and isinstance(preceding_used_height, (int, float, np.number))
+        and not isinstance(preceding_used_height, bool)
+        and math.isfinite(float(preceding_used_height))
+        and math.isclose(
+            upper,
+            slot_lower_y + float(preceding_used_height),
+            rel_tol=0.0,
+            abs_tol=bound_tolerance,
+        )
+    )
+    if not bounds_coherent:
+        problems.append("terminal layer bounds are inconsistent")
+    return tuple(problems)
+
+
 def certified_slot_portfolio_problems(
     initialization: object,
     *,
@@ -933,9 +1155,9 @@ def certified_slot_portfolio_problems(
 ) -> tuple[str, ...]:
     """Valida la ruta productiva acotada y el certificado de su ganador.
 
-    El portafolio tiene exactamente dos miembros y nunca los reintenta. MEB es
-    autorizable sólo si el reporte conserva el agotamiento estructural de la
-    única pasada precedente por capas/MaxRects, ligado al mismo caso y dominio.
+    El portafolio tiene exactamente dos miembros y nunca los repite. La
+    continuación terminal es autorizable sólo si conserva el agotamiento
+    estructural de la pasada precedente, ligado al mismo caso y dominio.
     """
 
     if not isinstance(initialization, Mapping):
@@ -998,7 +1220,7 @@ def certified_slot_portfolio_problems(
         )
         return tuple(problems)
 
-    if strategy != _MEB_STRATEGY:
+    if strategy != _TERMINAL_LAYER_CONTINUATION_STRATEGY:
         problems.append("slot_capacity_gate.strategy is not approved")
         return tuple(problems)
 
@@ -1009,7 +1231,7 @@ def certified_slot_portfolio_problems(
     ):
         problems.append("slot_capacity_gate.structural_attempt_count is not 2")
     problems.extend(
-        maximal_empty_boxes_certificate_problems(
+        terminal_layer_exact_continuation_certificate_problems(
             initialization,
             particle_count=particle_count,
             seed=seed,
@@ -1796,9 +2018,33 @@ def _pack_global_layers_maxrect(
                 "minimum_requested_slot_volume": minimum_requested_volume,
                 "occupied_slot_volume_before_failure": occupied_slot_volume,
             }
+            partial_state = _LayerPackingPartialState(
+                authority=_PARTIAL_STATE_AUTHORITY,
+                requests=requests,
+                ranked=tuple(ranked),
+                candidate_map=dict(candidate_map),
+                packing_indices=dict(packing_indices),
+                placements=tuple(placements),
+                layer_bounds=tuple(
+                    (float(layer.lower), float(layer.lower + layer.height))
+                    for layer in layers
+                ),
+                box_lower=np.array(box_lower, copy=True),
+                box_upper=np.array(box_upper, copy=True),
+                slot_region_lower=np.array(slot_region_lower, copy=True),
+                slot_region_upper=np.array(slot_region_upper, copy=True),
+                separation=float(separation),
+                tolerance=float(tolerance),
+                coordinate_roundoff_tolerance=coordinate_roundoff_tolerance,
+                split_tolerance=split_tolerance,
+                orientation_candidates=int(orientation_candidates),
+                minimum_requested_volume=minimum_requested_volume,
+                failure_report=dict(primary_failure),
+            )
             raise IrregularSlotPackingError(
                 f"global layers/maxrect exhausted at rank {rank}",
                 report=primary_failure,
+                partial_state=partial_state,
             )
         (
             _,
@@ -1889,6 +2135,341 @@ def _pack_global_layers_maxrect(
         "corner_policy": _GLOBAL_LAYER_CORNER_POLICY,
         "layer_axis": 1,
         "maxrect_capacity_gate": True,
+    }
+    return IrregularSlotPackingResult(tuple(placements), report)
+
+
+def _placements_sha256(
+    placements: Sequence[IrregularSlotPlacement],
+) -> str:
+    """Sella identidad y transformación de un conjunto de colocaciones."""
+
+    payload = [
+        {
+            "particle_id": _stable_id_key(item.particle_id),
+            "orientation_index": int(item.orientation_index),
+            "translation": item.translation.tolist(),
+            "orientation": item.orientation.tolist(),
+            "aabb_lower": item.aabb_lower.tolist(),
+            "aabb_upper": item.aabb_upper.tolist(),
+            "slot_lower": item.slot_lower.tolist(),
+            "slot_upper": item.slot_upper.tolist(),
+        }
+        for item in sorted(
+            placements, key=lambda placed: _stable_id_key(placed.particle_id)
+        )
+    ]
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=True,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _pack_terminal_layer_exact_continuation(
+    partial_state: _LayerPackingPartialState,
+    preceding_failure: Mapping[str, Any],
+) -> IrregularSlotPackingResult:
+    """Revierte la capa superior completa y continúa sobre su espacio exacto.
+
+    La función sólo acepta el estado privado emitido por la pasada de capas.
+    Las colocaciones de todas las capas inferiores se congelan y se restan del
+    dominio original. La capa con mayor ``lower`` y las partículas todavía no
+    colocadas forman una única cola MEB determinista.
+    """
+
+    if (
+        not isinstance(partial_state, _LayerPackingPartialState)
+        or partial_state.authority is not _PARTIAL_STATE_AUTHORITY
+        or dict(partial_state.failure_report) != dict(preceding_failure)
+    ):
+        raise IrregularSlotPackingError(
+            "terminal layer continuation requires authentic partial layer state",
+            report=dict(preceding_failure),
+        )
+    if not partial_state.layer_bounds or not partial_state.placements:
+        raise IrregularSlotPackingError(
+            "terminal layer continuation requires a nonempty completed layer",
+            report=dict(preceding_failure),
+        )
+
+    terminal_lower, terminal_upper = max(
+        partial_state.layer_bounds, key=lambda bounds: bounds[0]
+    )
+    terminal_height = terminal_upper - terminal_lower
+    rolled_back = tuple(
+        item
+        for item in partial_state.placements
+        if float(item.slot_lower[1]) == terminal_lower
+    )
+    frozen = tuple(
+        item
+        for item in partial_state.placements
+        if float(item.slot_lower[1]) != terminal_lower
+    )
+    if terminal_height <= 0.0 or not rolled_back:
+        raise IrregularSlotPackingError(
+            "terminal layer continuation could not identify one completed layer",
+            report=dict(preceding_failure),
+        )
+    if not frozen:
+        failure = {
+            "valid": False,
+            "reason": "terminal_layer_exact_continuation_requires_frozen_placements",
+            "strategy": _TERMINAL_LAYER_CONTINUATION_STRATEGY,
+            "particle_count": len(partial_state.requests),
+            "placed_count": len(partial_state.placements),
+            "terminal_layer_lower": terminal_lower,
+            "terminal_layer_upper": terminal_upper,
+            "terminal_layer_height": terminal_height,
+            "terminal_layer_selected_by_maximum_lower": True,
+            "frozen_placement_count": 0,
+            "rolled_back_placement_count": len(rolled_back),
+            "residual_particle_count": len(partial_state.requests),
+            "frozen_placements_preserved": True,
+            "frozen_placements_sha256": _placements_sha256(()),
+            "exact_free_space_reconstruction": False,
+            "continuation_free_box_count": 0,
+        }
+        raise IrregularSlotPackingError(
+            "terminal layer exact continuation requires frozen placements",
+            report=failure,
+        )
+
+    frozen_keys = {_stable_id_key(item.particle_id) for item in frozen}
+    residual_requests = tuple(
+        request
+        for request in partial_state.ranked
+        if _stable_id_key(request.particle_id) not in frozen_keys
+    )
+    if len(residual_requests) != len(partial_state.requests) - len(frozen):
+        raise IrregularSlotPackingError(
+            "terminal layer continuation state has inconsistent identities",
+            report=dict(preceding_failure),
+        )
+
+    minimum_slot_volumes: dict[str, float] = {}
+    minimum_slot_shortest: dict[str, float] = {}
+    minimum_slot_longest: dict[str, float] = {}
+    component_minimum: dict[str, np.ndarray] = {}
+    for request in residual_requests:
+        key = _stable_id_key(request.particle_id)
+        slot_lengths = np.asarray(
+            [
+                partial_state.candidate_map[key][index].extents
+                + partial_state.separation
+                for index in partial_state.packing_indices[key]
+            ],
+            dtype=float,
+        )
+        volumes = [math.prod(float(value) for value in item) for item in slot_lengths]
+        minimum_slot_volumes[key] = min(volumes)
+        minimum_slot_shortest[key] = float(np.min(slot_lengths))
+        minimum_slot_longest[key] = min(float(np.max(item)) for item in slot_lengths)
+        component_minimum[key] = np.min(slot_lengths, axis=0)
+
+    ranked_residual = sorted(
+        residual_requests,
+        key=lambda item: (
+            -minimum_slot_volumes[_stable_id_key(item.particle_id)],
+            -minimum_slot_longest[_stable_id_key(item.particle_id)],
+            -minimum_slot_shortest[_stable_id_key(item.particle_id)],
+            _meb_particle_order_key(item.particle_id),
+        ),
+    )
+    suffix_component_minimum: list[np.ndarray | None] = [None] * (
+        len(ranked_residual) + 1
+    )
+    for index in range(len(ranked_residual) - 1, -1, -1):
+        current = component_minimum[
+            _stable_id_key(ranked_residual[index].particle_id)
+        ]
+        following = suffix_component_minimum[index + 1]
+        suffix_component_minimum[index] = (
+            np.array(current, copy=True)
+            if following is None
+            else np.minimum(current, following)
+        )
+
+    free_boxes = [
+        _FreeBox(
+            np.array(partial_state.slot_region_lower, copy=True),
+            np.array(partial_state.slot_region_upper, copy=True),
+        )
+    ]
+    maximum_free_box_count = 1
+    maximum_intersections = 0
+    cumulative_intersections = 0
+    for placed in sorted(frozen, key=lambda item: _stable_id_key(item.particle_id)):
+        free_boxes, intersected = _subtract_slot_from_all_free_boxes(
+            free_boxes,
+            placed.slot_lower,
+            placed.slot_upper,
+            tolerance=partial_state.split_tolerance,
+            remaining_component_minimum=None,
+        )
+        cumulative_intersections += intersected
+        maximum_intersections = max(maximum_intersections, intersected)
+        maximum_free_box_count = max(maximum_free_box_count, len(free_boxes))
+    continuation_free_box_count = len(free_boxes)
+    frozen_sha256 = _placements_sha256(frozen)
+
+    continuation_placements: list[IrregularSlotPlacement] = []
+    half_separation = 0.5 * partial_state.separation
+    for continuation_rank, request in enumerate(ranked_residual, start=1):
+        key = _stable_id_key(request.particle_id)
+        candidates = partial_state.candidate_map[key]
+        choice = _select_maximal_empty_box_candidate(
+            free_boxes,
+            candidates,
+            partial_state.packing_indices[key],
+            separation=partial_state.separation,
+        )
+        if choice is None:
+            failure = {
+                "valid": False,
+                "reason": "terminal_layer_exact_continuation_exhausted",
+                "strategy": _TERMINAL_LAYER_CONTINUATION_STRATEGY,
+                "particle_id": request.particle_id,
+                "rank": continuation_rank,
+                "particle_count": len(partial_state.requests),
+                "placed_count": len(frozen) + len(continuation_placements),
+                "residual_placed_count": len(continuation_placements),
+                "remaining_free_box_count": len(free_boxes),
+                "terminal_layer_lower": terminal_lower,
+                "terminal_layer_upper": terminal_upper,
+                "terminal_layer_height": terminal_height,
+                "terminal_layer_selected_by_maximum_lower": True,
+                "frozen_placement_count": len(frozen),
+                "rolled_back_placement_count": len(rolled_back),
+                "residual_particle_count": len(residual_requests),
+                "frozen_placements_preserved": True,
+                "frozen_placements_sha256": frozen_sha256,
+                "exact_free_space_reconstruction": True,
+                "continuation_free_box_count": continuation_free_box_count,
+                "free_space_rule": _MEB_FREE_SPACE_RULE,
+                "particle_order": _MEB_PARTICLE_ORDER,
+                "fit_score": _MEB_FIT_SCORE,
+            }
+            raise IrregularSlotPackingError(
+                f"terminal layer exact continuation exhausted at rank {continuation_rank}",
+                report=failure,
+            )
+
+        free_index, orientation_index, slot_lengths, _ = choice
+        free_box = free_boxes[free_index]
+        slot_lower = np.array(free_box.lower, copy=True)
+        slot_upper = slot_lower + slot_lengths
+        candidate = candidates[orientation_index]
+        slot_center = (slot_lower + slot_upper) / 2.0
+        continuation_placements.append(
+            IrregularSlotPlacement(
+                particle_id=request.particle_id,
+                translation=slot_center - candidate.center_offset,
+                orientation=candidate.orientation,
+                aabb_lower=slot_lower + half_separation,
+                aabb_upper=slot_upper - half_separation,
+                slot_lower=slot_lower,
+                slot_upper=slot_upper,
+                orientation_index=orientation_index,
+            )
+        )
+        free_boxes, intersected = _subtract_slot_from_all_free_boxes(
+            free_boxes,
+            slot_lower,
+            slot_upper,
+            tolerance=partial_state.split_tolerance,
+            remaining_component_minimum=suffix_component_minimum[continuation_rank],
+        )
+        cumulative_intersections += intersected
+        maximum_intersections = max(maximum_intersections, intersected)
+        maximum_free_box_count = max(maximum_free_box_count, len(free_boxes))
+
+    placements = [*frozen, *continuation_placements]
+    placements.sort(key=lambda item: _stable_id_key(item.particle_id))
+    preserved_frozen = tuple(
+        item
+        for item in placements
+        if _stable_id_key(item.particle_id) in frozen_keys
+    )
+    frozen_preserved = _placements_sha256(preserved_frozen) == frozen_sha256
+    if not frozen_preserved:
+        raise IrregularSlotPackingError(
+            "terminal layer continuation changed a frozen placement",
+            report=dict(preceding_failure),
+        )
+
+    lengths = partial_state.box_upper - partial_state.box_lower
+    box_volume = math.prod(float(value) for value in lengths)
+    slot_region_lengths = (
+        partial_state.slot_region_upper - partial_state.slot_region_lower
+    )
+    slot_region_volume = math.prod(float(value) for value in slot_region_lengths)
+    occupied_aabb_volume = math.fsum(
+        math.prod(float(value) for value in item.aabb_upper - item.aabb_lower)
+        for item in placements
+    )
+    occupied_slot_volume = math.fsum(
+        math.prod(float(value) for value in item.slot_upper - item.slot_lower)
+        for item in placements
+    )
+    report = {
+        "valid": True,
+        "strategy": _TERMINAL_LAYER_CONTINUATION_STRATEGY,
+        "dimension": 3,
+        "particle_count": len(placements),
+        "seed": int(preceding_failure["seed"]),
+        "box": lengths.tolist(),
+        "box_lower": partial_state.box_lower.tolist(),
+        "box_upper": partial_state.box_upper.tolist(),
+        "box_volume": box_volume,
+        "slot_region_lower": partial_state.slot_region_lower.tolist(),
+        "slot_region_upper": partial_state.slot_region_upper.tolist(),
+        "slot_region_volume": slot_region_volume,
+        "separation": partial_state.separation,
+        "tolerance": partial_state.tolerance,
+        "coordinate_roundoff_tolerance": (
+            partial_state.coordinate_roundoff_tolerance
+        ),
+        "free_space_pruning_tolerance": partial_state.split_tolerance,
+        "generated_orientation_candidate_count": partial_state.orientation_candidates,
+        "occupied_aabb_volume": occupied_aabb_volume,
+        "occupied_aabb_fraction": occupied_aabb_volume / box_volume,
+        "occupied_slot_volume": occupied_slot_volume,
+        "occupied_slot_fraction": occupied_slot_volume / box_volume,
+        "minimum_requested_slot_volume": partial_state.minimum_requested_volume,
+        "minimum_requested_slot_fraction": (
+            partial_state.minimum_requested_volume / box_volume
+        ),
+        "remaining_free_box_count": len(free_boxes),
+        "maximum_free_box_count": maximum_free_box_count,
+        "maximum_boxes_intersected_by_one_slot": maximum_intersections,
+        "cumulative_free_box_intersections": cumulative_intersections,
+        "continuation_free_box_count": continuation_free_box_count,
+        "terminal_layer_lower": terminal_lower,
+        "terminal_layer_upper": terminal_upper,
+        "terminal_layer_height": terminal_height,
+        "terminal_layer_selected_by_maximum_lower": True,
+        "frozen_placement_count": len(frozen),
+        "rolled_back_placement_count": len(rolled_back),
+        "residual_particle_count": len(residual_requests),
+        "frozen_placements_preserved": True,
+        "frozen_placements_sha256": frozen_sha256,
+        "exact_free_space_reconstruction": True,
+        "aabb_inside_container": True,
+        "aabb_pairwise_interior_disjoint": True,
+        "certified_pairwise_aabb_separation": partial_state.separation,
+        "certified_wall_clearance": partial_state.separation,
+        "deterministic_ordering_by_particle_id": True,
+        "free_boxes_may_overlap": True,
+        "free_space_rule": _MEB_FREE_SPACE_RULE,
+        "particle_order": _MEB_PARTICLE_ORDER,
+        "fit_score": _MEB_FIT_SCORE,
+        "orientation_subset": _MEB_ORIENTATION_SUBSET,
+        "terminal_layer_exact_continuation_capacity_gate": True,
     }
     return IrregularSlotPackingResult(tuple(placements), report)
 
@@ -2179,9 +2760,9 @@ def pack_irregular_slots(
     """Ejecuta una vez cada miembro necesario del portafolio certificado.
 
     La pasada de capas/MaxRects es siempre la primera y puede resolver el caso
-    sin construir MEB. Sólo su agotamiento estructural explícito habilita una
-    única pasada MEB. Ninguna otra excepción, estrategia o reintento abre una
-    ruta alternativa.
+    directamente. Sólo su agotamiento estructural explícito, acompañado por el
+    estado parcial privado auténtico, habilita una continuación exacta de la
+    capa terminal. Ninguna otra excepción o estrategia abre otra ruta.
     """
 
     try:
@@ -2213,33 +2794,41 @@ def pack_irregular_slots(
                 f"uncertified global layers/maxrect failure: {detail}",
                 report=layer_failure,
             ) from layer_error
+        partial_state = layer_error._partial_state
+        if (
+            not isinstance(partial_state, _LayerPackingPartialState)
+            or partial_state.authority is not _PARTIAL_STATE_AUTHORITY
+            or dict(partial_state.failure_report) != layer_failure
+        ):
+            raise IrregularSlotPackingError(
+                "certified layer exhaustion is missing authentic partial state",
+                report=layer_failure,
+            ) from layer_error
         try:
-            result = _pack_maximal_empty_boxes(
-                particles,
-                box,
-                seed,
-                separation=separation,
-                tolerance=tolerance,
-                orientation_candidates=orientation_candidates,
+            result = _pack_terminal_layer_exact_continuation(
+                partial_state,
+                layer_failure,
             )
-        except IrregularSlotPackingError as meb_error:
-            failure = dict(meb_error.report)
+        except IrregularSlotPackingError as continuation_error:
+            failure = dict(continuation_error.report)
             failure.update(
                 {
                     "portfolio_order": list(_CERTIFIED_PORTFOLIO_ORDER),
                     "portfolio_policy": _CERTIFIED_PORTFOLIO_POLICY,
-                    "selected_strategy": _MEB_STRATEGY,
+                    "selected_strategy": _TERMINAL_LAYER_CONTINUATION_STRATEGY,
                     "structural_attempt_count": 2,
                     "preceding_certified_layer_failure": layer_failure,
                 }
             )
-            raise IrregularSlotPackingError(str(meb_error), report=failure) from meb_error
+            raise IrregularSlotPackingError(
+                str(continuation_error), report=failure
+            ) from continuation_error
         report = dict(result.report)
         report.update(
             {
                 "portfolio_order": list(_CERTIFIED_PORTFOLIO_ORDER),
                 "portfolio_policy": _CERTIFIED_PORTFOLIO_POLICY,
-                "selected_strategy": _MEB_STRATEGY,
+                "selected_strategy": _TERMINAL_LAYER_CONTINUATION_STRATEGY,
                 "structural_attempt_count": 2,
                 "preceding_certified_layer_failure": layer_failure,
             }
@@ -2269,6 +2858,7 @@ __all__ = [
     "global_layers_maxrect_failure_problems",
     "maximal_empty_boxes_certificate_problems",
     "global_layers_maxrect_certificate_problems",
+    "terminal_layer_exact_continuation_certificate_problems",
     "oriented_extents_from_vertices",
     "pack_irregular_slots",
 ]

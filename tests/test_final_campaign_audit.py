@@ -189,7 +189,7 @@ def test_new_case_completion_tree_and_exact_zero_contract(
         path.write_text(f"fixture:{relative}\n", encoding="utf-8")
         placement = {
             "backend": module.BACKEND,
-            "algorithm_version": "pybullet_sqp_exact/6",
+            "algorithm_version": "pybullet_sqp_exact/7",
             "success": True,
             "particle_count": 1,
             "requested_count": 1,
@@ -218,9 +218,9 @@ def test_new_case_completion_tree_and_exact_zero_contract(
                     "strategy": "deterministic_global_layers_maxrect",
                     "portfolio_order": [
                         "deterministic_global_layers_maxrect",
-                        "deterministic_maximal_empty_boxes_3d",
+                        "deterministic_terminal_layer_exact_continuation",
                     ],
-                    "portfolio_policy": "one_global_layers_maxrect_then_one_maximal_empty_boxes_only_after_certified_layer_exhaustion",
+                    "portfolio_policy": "one_global_layers_maxrect_then_one_terminal_layer_exact_continuation_after_certified_layer_exhaustion",
                     "selected_strategy": "deterministic_global_layers_maxrect",
                     "structural_attempt_count": 1,
                     "preceding_certified_layer_failure": None,

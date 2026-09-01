@@ -68,17 +68,27 @@ def _pose_digest(result) -> str:
         ),
         (
             "CA4_A1_G1_R02",
-            "deterministic_maximal_empty_boxes_3d",
+            "deterministic_terminal_layer_exact_continuation",
+            True,
+        ),
+        (
+            "CA4_A1_G4_R02",
+            "deterministic_terminal_layer_exact_continuation",
             True,
         ),
         (
             "CA4_A2_G1_R01",
-            "deterministic_maximal_empty_boxes_3d",
+            "deterministic_terminal_layer_exact_continuation",
             True,
         ),
         (
             "CA4_A2_G4_R01",
             "deterministic_global_layers_maxrect",
+            True,
+        ),
+        (
+            "CA4_A3_G2_R02",
+            "deterministic_terminal_layer_exact_continuation",
             True,
         ),
         (
@@ -118,6 +128,20 @@ def test_production_dense_cases_are_full_scale_deterministic_and_exactly_separat
 
     assert len(packed.placements) == len(shapes)
     assert packed.report["strategy"] == expected_strategy
+    expected_attempts = (
+        1
+        if expected_strategy == "deterministic_global_layers_maxrect"
+        else 2
+    )
+    assert packed.report["structural_attempt_count"] == expected_attempts
+    if expected_attempts == 2:
+        assert packed.report["exact_free_space_reconstruction"] is True
+        assert packed.report["frozen_placements_preserved"] is True
+        assert packed.report["frozen_placement_count"] > 0
+        assert packed.report["rolled_back_placement_count"] > 0
+        assert packed.report["residual_particle_count"] == (
+            len(shapes) - packed.report["frozen_placement_count"]
+        )
     assert packed.report["aabb_inside_container"] is True
     assert packed.report["aabb_pairwise_interior_disjoint"] is True
     assert _metrics(
