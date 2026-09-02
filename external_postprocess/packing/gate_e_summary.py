@@ -27,8 +27,12 @@ import numpy as np
 from ..config import load_config
 from ..packing_benchmark import production_source_bundle, validation_export_bundle
 from .diagnostics import json_safe
-from .pybullet_sqp_exact import PyBulletSqpExactSettings
+from .pybullet_sqp_exact import (
+    BACKEND_ALGORITHM_VERSION,
+    PyBulletSqpExactSettings,
+)
 from .scale_relaxation import RELAXED_UNIFORM_SCALE
+from .sqp_exact_finish import sqp_worker_provenance_valid
 
 
 SUMMARY_FILENAME = "gate_e_summary.json"
@@ -274,6 +278,37 @@ def _validated_scale(backend_report: Mapping[str, Any]) -> tuple[float, dict[str
     )
     if scale not in (1.0, RELAXED_UNIFORM_SCALE):
         raise ValueError("final_uniform_scale is not an approved scale")
+    _require_equal(
+        backend_report.get("terminal_scale_policy"),
+        "full_scale_first",
+        "historical Gate-E evidence changed the terminal scale order",
+    )
+    _require_true(
+        backend_report.get("full_scale_solver_attempted"),
+        "historical Gate-E evidence did not execute the full-scale solver",
+    )
+    finish_report = backend_report.get("sqp_exact")
+    if not isinstance(finish_report, Mapping):
+        raise ValueError("historical Gate-E evidence has no SQP finish report")
+    _require_equal(
+        finish_report.get("terminal_scale_policy"),
+        "full_scale_first",
+        "inner Gate-E SQP report changed the terminal scale order",
+    )
+    _require_true(
+        finish_report.get("full_scale_solver_attempted"),
+        "inner Gate-E SQP report did not execute the full-scale solver",
+    )
+    _require_equal(
+        finish_report.get("sqp_worker_executed"),
+        backend_report.get("sqp_worker_executed"),
+        "inner and outer Gate-E SQP worker provenance differ",
+    )
+    if not sqp_worker_provenance_valid(finish_report):
+        raise ValueError("historical Gate-E SQP worker provenance is invalid")
+    if not isinstance(finish_report.get("sqp"), Mapping):
+        raise ValueError("historical Gate-E evidence has no executed SQP stage")
+    relaxation_attempts = finish_report.get("uniform_scale_relaxation_attempts")
     preservation = backend_report.get("identity_and_shape")
     if not isinstance(preservation, Mapping):
         raise ValueError("backend identity_and_shape evidence is missing")
@@ -293,6 +328,11 @@ def _validated_scale(backend_report: Mapping[str, Any]) -> tuple[float, dict[str
     )
     relaxation = backend_report.get("uniform_scale_relaxation")
     if scale == 1.0:
+        _require_equal(
+            relaxation_attempts,
+            [],
+            "full-scale Gate-E result declares unexpected relaxation attempts",
+        )
         _require_true(
             backend_report.get("full_scale_solver_succeeded"),
             "full-scale result does not declare solver success",
@@ -322,6 +362,21 @@ def _validated_scale(backend_report: Mapping[str, Any]) -> tuple[float, dict[str
     )
     if not isinstance(relaxation, Mapping):
         raise ValueError("relaxed result has no uniform-scale evidence")
+    _require_true(
+        relaxation.get("attempted"),
+        "uniform-scale relaxation was not declared attempted",
+    )
+    _require_equal(
+        relaxation_attempts,
+        [
+            {
+                "attempt_order": "after_full_scale_solver_exhaustion",
+                "accepted": True,
+                "evidence": relaxation,
+            }
+        ],
+        "historical Gate-E fallback attempt order is malformed",
+    )
     _require_true(relaxation.get("success"), "uniform-scale relaxation failed")
     _require_equal(
         relaxation.get("uniform_scale"),
@@ -511,9 +566,6 @@ def _validate_backend_environment(
         "controller_executable",
         "numpy",
         "pybullet_distribution",
-        "sqp_worker_python",
-        "sqp_worker_executable",
-        "sqp_numpy",
     ):
         value = versions.get(name)
         if not isinstance(value, str) or not value.strip():
@@ -523,20 +575,55 @@ def _validate_backend_environment(
     if isinstance(api, bool) or not isinstance(api, (int, str)) or not str(api).strip():
         raise ValueError("backend PyBullet API version is empty")
     normalized_versions["pybullet_api_version"] = api
+    worker_executed = backend_report.get("sqp_worker_executed")
+    if not isinstance(worker_executed, bool):
+        raise ValueError("backend SQP worker execution flag is missing")
+    normalized_versions["sqp_worker_executed"] = worker_executed
     osqp_versions = versions.get("osqp")
-    if (
-        not isinstance(osqp_versions, list)
-        or not osqp_versions
-        or any(not isinstance(value, str) or not value.strip() for value in osqp_versions)
-    ):
-        raise ValueError("backend OSQP version list is empty or malformed")
-    normalized_osqp = [value.strip() for value in osqp_versions]
-    _require_equal(
-        normalized_osqp,
-        sorted(set(normalized_osqp)),
-        "backend OSQP versions are not canonical and unique",
-    )
-    normalized_versions["osqp"] = normalized_osqp
+    if worker_executed:
+        for name in (
+            "sqp_worker_python",
+            "sqp_worker_executable",
+            "sqp_numpy",
+        ):
+            value = versions.get(name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"backend version {name} is empty")
+            normalized_versions[name] = value.strip()
+        if (
+            not isinstance(osqp_versions, list)
+            or not osqp_versions
+            or any(
+                not isinstance(value, str) or not value.strip()
+                for value in osqp_versions
+            )
+        ):
+            raise ValueError("backend OSQP version list is empty or malformed")
+        normalized_osqp = [value.strip() for value in osqp_versions]
+        _require_equal(
+            normalized_osqp,
+            sorted(set(normalized_osqp)),
+            "backend OSQP versions are not canonical and unique",
+        )
+        normalized_versions["osqp"] = normalized_osqp
+    else:
+        _require_equal(
+            osqp_versions,
+            [],
+            "unexecuted SQP worker declares OSQP versions",
+        )
+        for name in (
+            "sqp_worker_python",
+            "sqp_worker_executable",
+            "sqp_numpy",
+        ):
+            _require_equal(
+                versions.get(name),
+                None,
+                f"unexecuted SQP worker declares {name}",
+            )
+            normalized_versions[name] = None
+        normalized_versions["osqp"] = []
 
     pybullet_report = backend_report.get("pybullet")
     if not isinstance(pybullet_report, Mapping):
@@ -573,11 +660,12 @@ def _validate_backend_environment(
     if not isinstance(worker_python, str) or not worker_python.strip():
         raise ValueError("PyBullet worker Python version is empty")
     normalized_versions["pybullet_worker_python"] = worker_python.strip()
-    _require_equal(
-        normalized_versions["sqp_worker_executable"],
-        workers.get("sqp_python"),
-        "SQP worker executable differs from configured venv launcher",
-    )
+    if worker_executed:
+        _require_equal(
+            normalized_versions["sqp_worker_executable"],
+            workers.get("sqp_python"),
+            "SQP worker executable differs from configured venv launcher",
+        )
 
     fingerprint_payload = {
         "backend_settings": expected_settings,
@@ -712,7 +800,7 @@ def _validate_run(
     )
     _require_equal(
         backend_report.get("algorithm_version"),
-        "pybullet_sqp_exact/1",
+        BACKEND_ALGORITHM_VERSION,
         "production backend algorithm version changed",
     )
     _require_equal(

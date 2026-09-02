@@ -92,6 +92,7 @@ def _backend_report(
     relaxation = None
     if relaxed:
         relaxation = {
+            "attempted": True,
             "success": True,
             "uniform_scale": 0.999,
             "final_metrics": _zero_metrics(),
@@ -109,7 +110,7 @@ def _backend_report(
     return {
         "success": True,
         "format_version": 1,
-        "algorithm_version": "pybullet_sqp_exact/1",
+        "algorithm_version": gate_e_summary.BACKEND_ALGORITHM_VERSION,
         "backend": "pybullet_sqp_exact",
         "production_backend_registered": True,
         "particle_count": 10,
@@ -138,10 +139,33 @@ def _backend_report(
         "maximum_penetration": 0.0,
         "metrics": _zero_metrics(),
         "final_uniform_scale": scale,
+        "terminal_scale_policy": "full_scale_first",
+        "full_scale_solver_attempted": True,
+        "sqp_worker_executed": True,
         "full_scale_solver_succeeded": not relaxed,
         "uniform_scale_relaxation": relaxation,
         "identity_and_shape": preservation,
         "independent_validation": _independent_validation(),
+        "sqp_exact": {
+            "terminal_scale_policy": "full_scale_first",
+            "full_scale_solver_attempted": True,
+            "sqp_worker_executed": True,
+            "full_scale_solver_succeeded": not relaxed,
+            "final_uniform_scale": scale,
+            "uniform_scale_relaxation": relaxation,
+            "uniform_scale_relaxation_attempts": (
+                []
+                if not relaxed
+                else [
+                    {
+                        "attempt_order": "after_full_scale_solver_exhaustion",
+                        "accepted": True,
+                        "evidence": relaxation,
+                    }
+                ]
+            ),
+            "sqp": {"solver_reports": [{"solver_version": "1.0.4"}]},
+        },
         "versions": {
             "controller_python": "3.13.7",
             "controller_executable": "/controller/venv/bin/python",
@@ -431,6 +455,18 @@ def test_gate_e_compares_reports_with_load_config_resolved_defaults(
     assert result["success"] is True
 
 
+def test_historical_gate_e_scale_audit_rejects_early_irregular_order(
+    tmp_path: Path,
+) -> None:
+    config = _configuration(tmp_path)
+    report = _backend_report(1.0, config=config, repository=tmp_path)
+    report["terminal_scale_policy"] = "prefer_relaxed_0.999"
+    report["sqp_exact"]["terminal_scale_policy"] = "prefer_relaxed_0.999"
+
+    with pytest.raises(ValueError, match="historical Gate-E evidence"):
+        gate_e_summary._validated_scale(report)
+
+
 def test_gate_e_rejects_unexpected_or_missing_run_directories(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -515,12 +551,16 @@ def test_gate_e_rejects_unevidenced_relaxed_scale(
 ) -> None:
     repository, gate_e, paths = _build_evidence(tmp_path, monkeypatch)
     target = paths["CA4_A2_G1_R02_run01"]
-    _mutate(
-        target,
-        lambda report: report["backend_report"]["uniform_scale_relaxation"][
-            "uniform_scale_audit"
-        ].update({"valid": False}),
-    )
+    def invalidate_scale_audit(report: dict[str, Any]) -> None:
+        backend = report["backend_report"]
+        backend["uniform_scale_relaxation"]["uniform_scale_audit"].update(
+            {"valid": False}
+        )
+        backend["sqp_exact"]["uniform_scale_relaxation_attempts"][0][
+            "evidence"
+        ] = backend["uniform_scale_relaxation"]
+
+    _mutate(target, invalidate_scale_audit)
 
     result = gate_e_summary.audit_gate_e_evidence(repository, gate_e)
 
@@ -557,6 +597,14 @@ def test_gate_e_requires_known_canaries_to_exercise_deterministic_scale_paths(
         backend["final_uniform_scale"] = 1.0
         backend["full_scale_solver_succeeded"] = True
         backend["uniform_scale_relaxation"] = None
+        backend["sqp_exact"].update(
+            {
+                "final_uniform_scale": 1.0,
+                "full_scale_solver_succeeded": True,
+                "uniform_scale_relaxation": None,
+                "uniform_scale_relaxation_attempts": [],
+            }
+        )
         backend["identity_and_shape"].update(
             {"rigid_shapes_preserved": True, "uniform_scale": 1.0}
         )
@@ -831,10 +879,20 @@ def test_gate_e_cross_checks_every_particle_count(
             report["backend_report"]["uniform_scale_relaxation"][
                 "uniform_scale_audit"
             ]["particle_count"] = 9
+            report["backend_report"]["sqp_exact"][
+                "uniform_scale_relaxation_attempts"
+            ][0]["evidence"] = report["backend_report"][
+                "uniform_scale_relaxation"
+            ]
         else:
             report["backend_report"]["uniform_scale_relaxation"][
                 "independent_validation"
             ]["particle_count"] = 0
+            report["backend_report"]["sqp_exact"][
+                "uniform_scale_relaxation_attempts"
+            ][0]["evidence"] = report["backend_report"][
+                "uniform_scale_relaxation"
+            ]
 
     _mutate(target, edit)
     result = gate_e_summary.audit_gate_e_evidence(repository, gate_e)

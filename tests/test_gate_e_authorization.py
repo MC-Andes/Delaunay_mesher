@@ -25,6 +25,10 @@ from external_postprocess.gate_e_authorization import (
     validate_gate_e_authorization,
     verify_authorized_historical_inventory,
 )
+from external_postprocess.irregular_campaign import (
+    CANARY_ROOT_RELATIVE,
+    OFFICIAL_CAMPAIGN_RELATIVE,
+)
 from external_postprocess.packing.gate_d_summary import (
     CANONICAL_CONFIG_SHA256,
     GATE_D_CASES,
@@ -229,6 +233,10 @@ def test_issues_atomic_separate_authorization_and_validates_read_only(
 
     assert authorization["campaign_execution_allowed"] is True
     assert authorization["protected_case_ids"] == list(PROTECTED_CASE_IDS)
+    assert (
+        authorization["gate_e_dependency_binding"]["backend_algorithm_version"]
+        == "pybullet_sqp_exact/7"
+    )
     assert authorization["evidence"]["gate_e_canaries"]["path"].endswith(
         "gate_e_summary.json"
     )
@@ -697,6 +705,62 @@ def test_production_cli_allows_only_fresh_explicit_canary_before_sampling(
     )
     with pytest.raises(ReachedSampling):
         cli_module.generate_campaign_command(args)
+
+
+def test_irregular_exact_backend_allows_final_gate_a_canary_and_rejects_invalid_authorization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = (
+        ROOT
+        / "examples/external_campaign_irregular_3d_w100_pybullet_sqp_exact.json"
+    )
+    parser = cli_module.build_parser()
+    outdir = (
+        ROOT
+        / CANARY_ROOT_RELATIVE
+        / "CA2_A2_G1_R01_run99"
+    )
+    assert not outdir.exists()
+    args = parser.parse_args(
+        [
+            "generate-campaign",
+            "--config",
+            str(config),
+            "--outdir",
+            str(outdir),
+            "--case",
+            "CA2_A2_G1_R01",
+        ]
+    )
+
+    class ReachedSampling(RuntimeError):
+        pass
+
+    monkeypatch.setattr(
+        cli_module,
+        "sample_case",
+        lambda *args: (_ for _ in ()).throw(ReachedSampling()),
+    )
+    with pytest.raises(ReachedSampling):
+        cli_module.generate_campaign_command(args)
+
+    full = parser.parse_args(
+        [
+            "generate-campaign",
+            "--config",
+            str(config),
+            "--outdir",
+            str(ROOT.joinpath(*OFFICIAL_CAMPAIGN_RELATIVE.parts)),
+            "--resume",
+            "--authorization",
+            str(ROOT / "not-issued.json"),
+        ]
+    )
+    with pytest.raises(
+        cli_module.ExternalPostprocessError,
+        match="Autorización irregular de Puerta E rechazada",
+    ):
+        cli_module.generate_campaign_command(full)
 
 
 def test_isolated_canary_path_rejects_official_descendants_traversal_and_symlink(

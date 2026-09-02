@@ -7,6 +7,8 @@ theme:
 nav:
   - Inicio: index.md
   - Reproducibilidad: reproducibility.md
+  - Referencia randomized_v2: randomized_v2_reference.md
+  - Diagnóstico de empaquetamiento irregular: irregular_packing_complexity.md
   - Desarrollo: development.md
 plugins:
   - search

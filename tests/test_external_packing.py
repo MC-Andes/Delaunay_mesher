@@ -6,6 +6,7 @@ import json
 import numpy as np
 import pytest
 
+import external_postprocess.packing.exact_finish as exact_finish_module
 from external_postprocess.packing import (
     BlueNoiseSettings,
     BlueNoiseFireSettings,
@@ -62,9 +63,7 @@ def _box_particle(
         dtype=float,
     )
     cosine, sine = np.cos(angle), np.sin(angle)
-    orientation = np.array(
-        [[cosine, -sine, 0.0], [sine, cosine, 0.0], [0.0, 0.0, 1.0]]
-    )
+    orientation = np.array([[cosine, -sine, 0.0], [sine, cosine, 0.0], [0.0, 0.0, 1.0]])
     center_array = np.asarray(center, dtype=float)
     vertices = local @ orientation.T + center_array
     volume = float(8.0 * np.prod(half))
@@ -101,17 +100,13 @@ def _generated_particles(count: int = 6):
 def test_contact_forces_are_equal_opposite_and_wall_force_is_inward():
     first = _box_particle(1, (2.0, 2.0, 2.0))
     second = _box_particle(2, (2.5, 2.0, 2.0))
-    evaluation = evaluate_contacts(
-        (first, second), np.zeros(3), np.full(3, 5.0), tolerance=1.0e-12
-    )
+    evaluation = evaluate_contacts((first, second), np.zeros(3), np.full(3, 5.0), tolerance=1.0e-12)
     assert evaluation.contact_count == 1
     assert evaluation.energy > 0.0
     np.testing.assert_allclose(evaluation.forces[0], -evaluation.forces[1], atol=1.0e-14)
 
     outside = _box_particle(3, (0.2, 2.0, 2.0))
-    wall = evaluate_contacts(
-        (outside,), np.zeros(3), np.full(3, 5.0), tolerance=1.0e-12
-    )
+    wall = evaluate_contacts((outside,), np.zeros(3), np.full(3, 5.0), tolerance=1.0e-12)
     assert wall.wall_contact_count == 1
     assert wall.forces[0, 0] > 0.0
 
@@ -119,13 +114,9 @@ def test_contact_forces_are_equal_opposite_and_wall_force_is_inward():
 def test_wall_limited_translation_preserves_requested_direction():
     particle = _box_particle(1, (4.5, 2.0, 2.0))
     requested = np.array([0.5, 0.5, 0.0])
-    moved, applied = translate_within_box(
-        particle, requested, np.zeros(3), np.full(3, 5.0)
-    )
+    moved, applied = translate_within_box(particle, requested, np.zeros(3), np.full(3, 5.0))
     np.testing.assert_allclose(applied, [0.1, 0.1, 0.0], atol=1.0e-14)
-    np.testing.assert_allclose(
-        applied[0] * requested[1], applied[1] * requested[0], atol=1.0e-14
-    )
+    np.testing.assert_allclose(applied[0] * requested[1], applied[1] * requested[0], atol=1.0e-14)
     assert np.max(moved.vertices[:, 0]) <= 5.0
 
 
@@ -198,26 +189,18 @@ def test_advanced_settings_reject_bool_nonfinite_and_duplicate_aliases():
     with pytest.raises(ValueError, match="max_sweeps must be an integer"):
         ExactFinishSettings(max_sweeps=False)
     with pytest.raises(ValueError, match="duplicate.*rotations"):
-        BlueNoiseFireSettings.from_mapping(
-            {"rotation": {}, "rotations": {}}
-        )
+        BlueNoiseFireSettings.from_mapping({"rotation": {}, "rotations": {}})
 
 
 def test_rotation_preserves_orthogonality_and_plateau_search_reduces_energy():
-    first = _box_particle(
-        1, (2.0, 2.0, 2.0), half_extents=(0.8, 0.2, 0.2), angle=0.2
-    )
-    second = _box_particle(
-        2, (2.0, 2.5, 2.0), half_extents=(0.8, 0.2, 0.2)
-    )
+    first = _box_particle(1, (2.0, 2.0, 2.0), half_extents=(0.8, 0.2, 0.2), angle=0.2)
+    second = _box_particle(2, (2.0, 2.5, 2.0), half_extents=(0.8, 0.2, 0.2))
     rotated = rotate_particle(first, np.array([1.0, 2.0, 3.0]), 0.15)
     np.testing.assert_allclose(rotated.orientation.T @ rotated.orientation, np.eye(3), atol=1.0e-14)
     np.testing.assert_allclose(np.linalg.det(rotated.orientation), 1.0, atol=1.0e-14)
 
     population = (first, second)
-    evaluation = evaluate_contacts(
-        population, np.zeros(3), np.full(3, 5.0), tolerance=1.0e-12
-    )
+    evaluation = evaluate_contacts(population, np.zeros(3), np.full(3, 5.0), tolerance=1.0e-12)
     search = deterministic_rotation_search(
         population,
         evaluation,
@@ -227,9 +210,7 @@ def test_rotation_preserves_orthogonality_and_plateau_search_reduces_energy():
         tolerance=1.0e-12,
         clearance=0.0,
         stiffness=1.0,
-        settings=RotationSettings(
-            candidate_count=2, initial_angle=0.1, minimum_angle=0.01
-        ),
+        settings=RotationSettings(candidate_count=2, initial_angle=0.1, minimum_angle=0.01),
     )
     assert search.accepted_count >= 1
     assert search.energy_after < search.energy_before
@@ -251,13 +232,82 @@ def test_exact_finish_removes_overlap_and_rebuild_validation_accepts():
     assert result.report["final_contacts"] == 0
     assert result.validation.report["independent_sat_rebuild"]
     assert result.validation.report["independent_sat_cache_rebuilt_from_raw"]
-    assert (
-        result.validation.report["independent_pair_enumeration"]
-        == "all_combinations"
-    )
+    assert result.validation.report["independent_pair_enumeration"] == "all_combinations"
     assert independent_validate_exact(
         result.particles, np.zeros(3), np.full(3, 5.0), tolerance=1.0e-12
     ).valid
+
+
+def test_exact_finish_hands_a_large_plateau_back_before_sweep_budget(monkeypatch):
+    population = (
+        _box_particle(1, (2.0, 2.0, 2.0)),
+        _box_particle(2, (2.5, 2.0, 2.0)),
+    )
+    bounds = (np.zeros(3), np.full(3, 5.0))
+    stalled = evaluate_contacts(population, *bounds, tolerance=1.0e-12)
+    assert stalled.contact_count > 0
+    monkeypatch.setattr(
+        exact_finish_module,
+        "evaluate_contacts",
+        lambda *args, **kwargs: stalled,
+    )
+    monkeypatch.setattr(exact_finish_module, "candidate_pairs", lambda *args, **kwargs: ())
+
+    result = finish_exact(
+        population,
+        *bounds,
+        tolerance=1.0e-12,
+        settings=ExactFinishSettings(
+            max_sweeps=100,
+            plateau_window=3,
+            max_local_contacts=0,
+            trace_interval=10,
+        ),
+    )
+
+    assert not result.success
+    assert result.sweeps_used == 3
+    assert result.report["reason"] == "contact_plateau"
+    assert result.report["sweeps_used"] == 3
+    assert result.trace.records[-1].step == 3
+
+
+def test_exact_finish_does_not_call_decreasing_energy_a_contact_plateau(monkeypatch):
+    population = (
+        _box_particle(1, (2.0, 2.0, 2.0)),
+        _box_particle(2, (2.5, 2.0, 2.0)),
+    )
+    bounds = (np.zeros(3), np.full(3, 5.0))
+    stalled = evaluate_contacts(population, *bounds, tolerance=1.0e-12)
+    evaluations = iter(
+        replace(
+            stalled,
+            energy=stalled.energy * factor,
+            maximum_penetration=stalled.maximum_penetration * factor,
+        )
+        for factor in (1.0, 0.8, 0.6, 0.4, 0.2)
+    )
+    monkeypatch.setattr(
+        exact_finish_module,
+        "evaluate_contacts",
+        lambda *args, **kwargs: next(evaluations),
+    )
+    monkeypatch.setattr(exact_finish_module, "candidate_pairs", lambda *args, **kwargs: ())
+
+    result = finish_exact(
+        population,
+        *bounds,
+        tolerance=1.0e-12,
+        settings=ExactFinishSettings(
+            max_sweeps=4,
+            plateau_window=3,
+            max_local_contacts=0,
+        ),
+    )
+
+    assert not result.success
+    assert result.sweeps_used == 4
+    assert result.report["reason"] == "sweep_budget_exhausted"
 
 
 def test_independent_validation_rejects_nonfinite_pose_and_wrong_measure():
@@ -290,6 +340,7 @@ def test_diagnostics_serialize_to_json_and_csv(tmp_path):
 def test_dispatcher_exposes_legacy_and_runs_new_backend_end_to_end():
     assert available_backends() == (
         "legacy_growth",
+        "irregular_slot_2d",
         "blue_noise_fire",
         "pybullet_sqp_exact",
     )

@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from external_postprocess.preview import write_previews
+from external_postprocess.shape_generation import generate_shape
 from external_postprocess.validation import ValidationError, validate_geometry
 
 
@@ -22,7 +23,12 @@ class Particle:
 
 
 def test_validation_and_dependency_free_previews(tmp_path: Path) -> None:
-    particle = Particle(1, ((1.0, 1.0), (3.0, 1.0), (3.0, 2.0), (1.0, 2.0)), 2.0)
+    particle = Particle(
+        1,
+        ((1.0, 1.0), (3.0, 1.0), (3.0, 2.0), (1.0, 2.0)),
+        2.0,
+        aspect_ratio=2.0,
+    )
     report = validate_geometry(
         (particle,),
         (10.0, 5.0),
@@ -64,3 +70,57 @@ def test_validation_rejects_closed_but_concave_polyhedron() -> None:
     )
     with pytest.raises(ValidationError, match="no es convexo"):
         validate_geometry((particle,), (10.0, 10.0, 10.0))
+
+
+@pytest.mark.parametrize("reverse_all", (False, True))
+def test_validation_rejects_mixed_or_inward_polyhedron_faces(reverse_all: bool) -> None:
+    shape = generate_shape(
+        {
+            "particle_id": 1,
+            "diameter": 2.0,
+            "target_measure": 8.0,
+            "target_aspect_ratio": 1.2,
+        },
+        3,
+        9301,
+        face_count_range=(7, 7),
+    )
+    facets = tuple(tuple(reversed(face)) for face in shape.facets)
+    if not reverse_all:
+        facets = (facets[0], *shape.facets[1:])
+    particle = SimpleNamespace(
+        particle_id=1,
+        vertices=shape.vertices + 5.0,
+        facets=facets,
+        target_measure=shape.target_measure,
+        aspect_ratio=shape.aspect_ratio,
+        elongated=False,
+    )
+
+    with pytest.raises(ValidationError, match="orientada hacia afuera|superficie no cerrada"):
+        validate_geometry((particle,), (10.0, 10.0, 10.0))
+
+
+@pytest.mark.parametrize("declared", (1.0, float("nan")))
+def test_validation_recomputes_aspect_ratio_and_rejects_false_metadata(declared: float) -> None:
+    particle = Particle(
+        1,
+        ((1.0, 1.0), (5.0, 1.0), (5.0, 2.0), (1.0, 2.0)),
+        4.0,
+        aspect_ratio=declared,
+    )
+
+    with pytest.raises(ValidationError, match="L/D declarado|excede el máximo"):
+        validate_geometry((particle,), (10.0, 5.0), maximum_aspect_ratio=1.35)
+
+
+def test_validation_propagates_internal_sat_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    first = Particle(1, ((1.0, 1.0), (3.0, 1.0), (3.0, 3.0), (1.0, 3.0)), 4.0)
+    second = Particle(2, ((2.0, 2.0), (4.0, 2.0), (4.0, 4.0), (2.0, 4.0)), 4.0)
+
+    def fail_sat(*args, **kwargs):
+        raise TypeError("simulated SAT failure")
+
+    monkeypatch.setattr("external_postprocess.placement.sat_overlap", fail_sat)
+    with pytest.raises(TypeError, match="simulated SAT failure"):
+        validate_geometry((first, second), (10.0, 10.0))

@@ -15,7 +15,8 @@ import math
 from pathlib import Path
 import subprocess
 import tempfile
-from typing import Any, Mapping, Sequence
+import time
+from typing import Any, Mapping, Optional, Sequence
 
 import numpy as np
 
@@ -31,6 +32,7 @@ from .rotations import rotate_particle
 
 
 _EPS = 64.0 * np.finfo(float).eps
+_ContactKey = tuple[int, Optional[int], str, Optional[int]]
 
 
 def _finite(value: Any, name: str, *, minimum: float | None = None) -> float:
@@ -173,9 +175,7 @@ class ContactQpProblem:
         if arrays["upper"].shape != (row_count,):
             raise ValueError("QP bound arrays have inconsistent shapes")
         if not (
-            arrays["row_indices"].shape
-            == arrays["column_indices"].shape
-            == arrays["values"].shape
+            arrays["row_indices"].shape == arrays["column_indices"].shape == arrays["values"].shape
         ):
             raise ValueError("QP COO arrays have inconsistent shapes")
         if variable_count != int(self.rigid_dof_count) + int(self.slack_count):
@@ -275,8 +275,27 @@ class GuardConstraint:
         object.__setattr__(self, "kind", str(self.kind))
 
     @property
-    def key(self) -> tuple[int, int | None, str]:
-        return (self.first, self.second, self.kind)
+    def key(self) -> _ContactKey:
+        return _constraint_key(self.first, self.second, self.axis, self.kind)
+
+
+def _constraint_key(
+    first: int,
+    second: int | None,
+    axis: np.ndarray,
+    kind: str,
+) -> _ContactKey:
+    """Identifica una pareja o una pared sin colisionar ejes distintos.
+
+    Una partícula puede tocar simultáneamente, por ejemplo, las paredes
+    inferiores de ``x`` e ``y``. ``(first, None, "wall_lower")`` las confundía
+    y descartaba silenciosamente una de las dos restricciones.
+    """
+
+    wall_coordinate = (
+        int(np.argmax(np.abs(np.asarray(axis, dtype=float)))) if second is None else None
+    )
+    return (int(first), None if second is None else int(second), str(kind), wall_coordinate)
 
 
 def _append_coefficient(
@@ -326,8 +345,12 @@ def _append_rigid_contact_row(
         translation = normal
         rotation = np.cross(first_lever, normal)
         for component in range(3):
-            _append_coefficient(rows, columns, values, row, first_base + component, translation[component])
-            _append_coefficient(rows, columns, values, row, first_base + 3 + component, rotation[component])
+            _append_coefficient(
+                rows, columns, values, row, first_base + component, translation[component]
+            )
+            _append_coefficient(
+                rows, columns, values, row, first_base + 3 + component, rotation[component]
+            )
         return
     second_base = 6 * second
     if point_second is None:
@@ -337,9 +360,13 @@ def _append_rigid_contact_row(
     second_rotation = np.cross(second_lever, normal)
     for component in range(3):
         _append_coefficient(rows, columns, values, row, first_base + component, -normal[component])
-        _append_coefficient(rows, columns, values, row, first_base + 3 + component, first_rotation[component])
+        _append_coefficient(
+            rows, columns, values, row, first_base + 3 + component, first_rotation[component]
+        )
         _append_coefficient(rows, columns, values, row, second_base + component, normal[component])
-        _append_coefficient(rows, columns, values, row, second_base + 3 + component, second_rotation[component])
+        _append_coefficient(
+            rows, columns, values, row, second_base + 3 + component, second_rotation[component]
+        )
 
 
 def _linearize_guard(
@@ -368,9 +395,7 @@ def _linearize_guard(
         raise ValueError("wall guards require lower and upper box bounds")
     if guard.kind == "wall_lower":
         coordinate = int(np.argmax(normal))
-        point_first, minimum = _support_centroid(
-            first, normal, maximum=False, tolerance=tolerance
-        )
+        point_first, minimum = _support_centroid(first, normal, maximum=False, tolerance=tolerance)
         signed_gap = minimum - (float(lower[coordinate]) + clearance)
     elif guard.kind == "wall_upper":
         coordinate = int(np.argmin(normal))
@@ -384,6 +409,94 @@ def _linearize_guard(
     return point_first, None, margin - signed_gap
 
 
+def _current_pair_separating_axis(
+    first: PlacedParticle,
+    second: PlacedParticle,
+    *,
+    tolerance: float,
+    clearance: float,
+) -> np.ndarray | None:
+    """Obtiene un eje SAT que separa la pose aceptada actual.
+
+    El MTV de una pose candidata penetrada no tiene por qué separar la pose
+    desde la cual se construye el QP. Una guarda dura solo es válida si su eje
+    se deriva de esta última pose y, por tanto, admite el incremento rígido cero.
+    """
+
+    def separated_axis(candidate_axes: np.ndarray) -> np.ndarray | None:
+        if not candidate_axes.size:
+            return None
+        norms = np.linalg.norm(candidate_axes, axis=1)
+        usable = norms > max(_EPS, tolerance * 1.0e-3)
+        axes = candidate_axes[usable] / norms[usable, None]
+        if not len(axes):
+            return None
+        first_projection = np.einsum("ij,kj->ik", first.vertices, axes, optimize=False)
+        second_projection = np.einsum("ij,kj->ik", second.vertices, axes, optimize=False)
+        forward = np.min(second_projection, axis=0) - np.max(first_projection, axis=0) - clearance
+        reverse = np.min(first_projection, axis=0) - np.max(second_projection, axis=0) - clearance
+        gaps = np.maximum(forward, reverse)
+        best = int(np.argmax(gaps))
+        if float(gaps[best]) < -tolerance:
+            return None
+        return np.array(axes[best] if forward[best] >= reverse[best] else -axes[best], copy=True)
+
+    face_axes = np.vstack((first._sat_face_axes, second._sat_face_axes))
+    axis = separated_axis(face_axes)
+    if axis is not None:
+        return axis
+    edge_axes = np.cross(
+        first._sat_edge_vectors[:, None, :],
+        second._sat_edge_vectors[None, :, :],
+    ).reshape(-1, 3)
+    return separated_axis(edge_axes)
+
+
+def _guard_for_current_pose(
+    observed: GuardConstraint,
+    particles: Sequence[PlacedParticle],
+    *,
+    lower: np.ndarray,
+    upper: np.ndarray,
+    tolerance: float,
+    clearance: float,
+) -> GuardConstraint | None:
+    """Relineariza un contacto observado y conserva solo un corte base-factible."""
+
+    if observed.second is None:
+        guard = observed
+    else:
+        axis = _current_pair_separating_axis(
+            particles[observed.first],
+            particles[observed.second],
+            tolerance=tolerance,
+            clearance=clearance,
+        )
+        if axis is None:
+            return None
+        guard = GuardConstraint(observed.first, observed.second, axis, observed.kind)
+    _, _, right_hand_side = _linearize_guard(
+        guard,
+        particles,
+        lower=lower,
+        upper=upper,
+        tolerance=tolerance,
+        clearance=clearance,
+        margin=-tolerance,
+    )
+    involved = [particles[guard.first]]
+    if guard.second is not None:
+        involved.append(particles[guard.second])
+    coordinate_scale = max(
+        1.0,
+        *(float(np.max(np.abs(particle.vertices))) for particle in involved),
+    )
+    numerical_tolerance = 128.0 * _EPS * coordinate_scale
+    if right_hand_side > numerical_tolerance:
+        return None
+    return guard
+
+
 def assemble_contact_qp(
     particles: Sequence[PlacedParticle],
     evaluation: ContactEvaluation,
@@ -392,6 +505,7 @@ def assemble_contact_qp(
     clearance: float = 0.0,
     settings: SqpFinishSettings | None = None,
     trust_scale: float = 1.0,
+    allow_rotations: bool = True,
     guards: Sequence[GuardConstraint] = (),
     lower: np.ndarray | None = None,
     upper: np.ndarray | None = None,
@@ -401,6 +515,8 @@ def assemble_contact_qp(
     options = settings or SqpFinishSettings()
     if not particles or any(particle.dimension != 3 for particle in particles):
         raise ValueError("the SQP contact polisher currently requires 3-D particles")
+    if not isinstance(allow_rotations, bool):
+        raise ValueError("allow_rotations must be boolean")
     trust = _finite(trust_scale, "trust_scale", minimum=options.minimum_trust_scale)
     lower_bounds = None if lower is None else np.asarray(lower, dtype=float)
     upper_bounds = None if upper is None else np.asarray(upper, dtype=float)
@@ -416,7 +532,8 @@ def assemble_contact_qp(
     rigid_dofs = 6 * count
     contacts = tuple(evaluation.contacts)
     active_keys = {
-        (contact.first, contact.second, contact.kind) for contact in contacts
+        _constraint_key(contact.first, contact.second, contact.axis, contact.kind)
+        for contact in contacts
     }
     active_guards = tuple(guard for guard in guards if guard.key not in active_keys)
     slack_count = len(contacts) + len(active_guards)
@@ -484,7 +601,10 @@ def assemble_contact_qp(
             upper=upper_bounds,
             tolerance=tolerance,
             clearance=clearance,
-            margin=margin,
+            # Una guarda representa una configuración actualmente aceptable.
+            # Debe preservar el umbral SAT existente, no forzar el margen
+            # positivo reservado para resolver penetraciones activas.
+            margin=-float(tolerance),
         )
         _append_rigid_contact_row(
             rows,
@@ -503,13 +623,15 @@ def assemble_contact_qp(
         upper.append(np.inf)
         constraint_index += 1
 
-    # Las holguras no son negativas. Hacen factible cada subproblema convexo,
-    # pero nunca constituyen un criterio de aceptación del resultado geométrico.
+    # Las holguras de contactos activos no son negativas. Hacen factible cada
+    # subproblema convexo, pero nunca constituyen un criterio de aceptación. Las
+    # variables reservadas para guards se fijan a cero: el estado actual ya
+    # satisface esas restricciones y permitir holgura anularía el plano de corte.
     for slack_index in range(slack_count):
         row = len(lower)
         _append_coefficient(rows, columns, values, row, rigid_dofs + slack_index, 1.0)
         lower.append(0.0)
-        upper.append(np.inf)
+        upper.append(np.inf if slack_index < len(contacts) else 0.0)
 
     # Región de confianza determinista por componentes para incrementos rígidos.
     for particle_index, diameter in enumerate(diameters):
@@ -519,7 +641,9 @@ def assemble_contact_qp(
         for local_index in range(6):
             row = len(lower)
             _append_coefficient(rows, columns, values, row, base + local_index, 1.0)
-            limit = translation_limit if local_index < 3 else rotation_limit
+            limit = (
+                translation_limit if local_index < 3 else rotation_limit if allow_rotations else 0.0
+            )
             lower.append(-limit)
             upper.append(limit)
 
@@ -559,8 +683,7 @@ def _acceptable_qp_status(status: str, violation: float, allowed: float) -> bool
     return bool(
         math.isfinite(violation)
         and violation <= allowed
-        and normalized
-        in {"solved", "solved inaccurate", "maximum iterations reached"}
+        and normalized in {"solved", "solved inaccurate", "maximum iterations reached"}
     )
 
 
@@ -576,7 +699,9 @@ def solve_contact_qp_osqp(
         import osqp  # type: ignore
         import scipy.sparse as sparse  # type: ignore
     except (ImportError, ModuleNotFoundError) as exc:  # pragma: no cover - environment specific
-        raise RuntimeError("OSQP and SciPy are required only in the isolated QP environment") from exc
+        raise RuntimeError(
+            "OSQP and SciPy are required only in the isolated QP environment"
+        ) from exc
     matrix = sparse.coo_matrix(
         (problem.values, (problem.row_indices, problem.column_indices)),
         shape=(problem.row_count, problem.variable_count),
@@ -618,12 +743,8 @@ def solve_contact_qp_osqp(
         0.25 * problem.separation_margin,
         1.0e-10,
     )
-    success = bool(finite) and _acceptable_qp_status(
-        status, violation, allowed_violation
-    )
-    accepted_approximate = bool(
-        success and status == "maximum iterations reached"
-    )
+    success = bool(finite) and _acceptable_qp_status(status, violation, allowed_violation)
+    accepted_approximate = bool(success and status == "maximum iterations reached")
     solve_seconds = float(getattr(result.info, "run_time", 0.0))
     report = {
         "status": status,
@@ -778,6 +899,14 @@ def apply_rigid_increment(
 
 
 def _joint_merit(evaluation: ContactEvaluation, baseline: ContactEvaluation) -> float:
+    """Devuelve un escalar diagnóstico; la aceptación usa un filtro lexicográfico.
+
+    Mezclar el conteo de contactos con profundidad y energía permitía que una
+    reducción de penetración compensara la creación de cientos de contactos.
+    El escalar se conserva para observar progreso, pero ya no tiene autoridad
+    para aceptar una regresión del conjunto de contactos.
+    """
+
     contact_scale = max(1, baseline.contact_count)
     energy_scale = max(baseline.energy, _EPS)
     penetration_scale = max(baseline.maximum_penetration, math.sqrt(_EPS))
@@ -799,13 +928,80 @@ def _accept_trial(
     regression = settings.regression_tolerance
     energy_regressed = trial.energy > current.energy * (1.0 + regression) + _EPS
     depth_regressed = (
-        trial.maximum_penetration
-        > current.maximum_penetration * (1.0 + regression) + math.sqrt(_EPS)
+        trial.maximum_penetration > current.maximum_penetration * (1.0 + regression) + _EPS
     )
-    required = settings.required_relative_improvement * max(current_merit, _EPS)
-    improved = trial_merit <= current_merit - required
     exact = trial.contact_count == 0
-    return bool((improved or exact) and not energy_regressed and not depth_regressed), current_merit, trial_merit
+    contact_count_improved = trial.contact_count < current.contact_count
+    contact_count_preserved = trial.contact_count == current.contact_count
+    required = settings.required_relative_improvement * max(current_merit, _EPS)
+    secondary_metrics_improved = trial_merit <= current_merit - required
+    accepted = exact or (
+        not energy_regressed
+        and not depth_regressed
+        and (contact_count_improved or (contact_count_preserved and secondary_metrics_improved))
+    )
+    return bool(accepted), current_merit, trial_merit
+
+
+def _line_search_fractions(settings: SqpFinishSettings) -> tuple[float, ...]:
+    """Fracciones útiles antes de ceder el control a la región de confianza.
+
+    Probar fracciones menores que ``trust_shrink_step_fraction`` repetía una
+    evaluación SAT completa para aplicar un movimiento que el propio
+    controlador ya consideraba señal de que debía reducir el siguiente QP.
+    """
+
+    fractions: list[float] = []
+    for line_step in range(settings.max_line_search_steps):
+        fraction = 0.5**line_step
+        if fraction + _EPS < settings.trust_shrink_step_fraction:
+            break
+        fractions.append(fraction)
+    return tuple(fractions)
+
+
+def _accepted_fraction_requires_trust_shrink(fraction: float, settings: SqpFinishSettings) -> bool:
+    """Indica que el siguiente retroceso quedaría bajo el umbral útil."""
+
+    last_available_fraction = _line_search_fractions(settings)[-1]
+    return bool(
+        fraction < 0.5
+        and (
+            fraction <= settings.trust_shrink_step_fraction + _EPS
+            or 0.5 * fraction + _EPS < settings.trust_shrink_step_fraction
+            or fraction <= last_available_fraction + _EPS
+        )
+    )
+
+
+def _candidate_guards(
+    evaluation: ContactEvaluation,
+    current_contact_keys: set[_ContactKey],
+    particles: Sequence[PlacedParticle],
+    *,
+    lower: np.ndarray,
+    upper: np.ndarray,
+    tolerance: float,
+    clearance: float,
+) -> dict[_ContactKey, GuardConstraint]:
+    """Extrae contactos nuevos y los relineariza en la pose actual válida."""
+
+    result: dict[_ContactKey, GuardConstraint] = {}
+    for contact in evaluation.contacts:
+        key = _constraint_key(contact.first, contact.second, contact.axis, contact.kind)
+        if key in current_contact_keys:
+            continue
+        guard = _guard_for_current_pose(
+            GuardConstraint(contact.first, contact.second, contact.axis, contact.kind),
+            particles,
+            lower=lower,
+            upper=upper,
+            tolerance=tolerance,
+            clearance=clearance,
+        )
+        if guard is not None:
+            result[guard.key] = guard
+    return result
 
 
 def finish_sqp(
@@ -822,9 +1018,11 @@ def finish_sqp(
 
     options = settings or SqpFinishSettings()
     population = tuple(particles)
+    initial_contact_started = time.perf_counter()
     evaluation = evaluate_contacts(
         population, lower, upper, tolerance=tolerance, clearance=clearance
     )
+    initial_contact_seconds = time.perf_counter() - initial_contact_started
     baseline = evaluation
     trace = DiagnosticTrace(
         [
@@ -837,7 +1035,10 @@ def finish_sqp(
                 maximum_penetration=evaluation.maximum_penetration,
                 maximum_force=evaluation.maximum_force,
                 maximum_torque=evaluation.maximum_torque,
-                metadata={"accepted": True, "joint_merit": _joint_merit(evaluation, baseline)},
+                metadata={
+                    "accepted": True,
+                    "joint_merit": _joint_merit(evaluation, baseline),
+                },
             )
         ]
     )
@@ -847,12 +1048,19 @@ def finish_sqp(
     reason = "already_separated" if evaluation.contact_count == 0 else "iteration_budget_exhausted"
     solver_reports: list[dict[str, Any]] = []
     maximum_slack = 0.0
-    guards_by_key: dict[tuple[int, int | None, str], GuardConstraint] = {}
+    guards_by_key: dict[_ContactKey, GuardConstraint] = {}
+    line_search_evaluations_total = 0
+    line_search_contact_seconds = 0.0
+    line_search_wall_seconds = 0.0
+    qp_assembly_seconds = 0.0
+    solver_wall_seconds = 0.0
 
     for iteration in range(1, options.max_iterations + 1):
         if evaluation.contact_count == 0:
             break
         iterations_used = iteration
+        rotations_enabled = not guards_by_key
+        assembly_started = time.perf_counter()
         problem = assemble_contact_qp(
             population,
             evaluation,
@@ -860,15 +1068,21 @@ def finish_sqp(
             clearance=clearance,
             settings=options,
             trust_scale=trust_scale,
+            allow_rotations=rotations_enabled,
             guards=tuple(guards_by_key.values()),
             lower=lower,
             upper=upper,
         )
+        iteration_assembly_seconds = time.perf_counter() - assembly_started
+        qp_assembly_seconds += iteration_assembly_seconds
+        solver_started = time.perf_counter()
         solution = (
             solve_contact_qp_isolated(problem, worker_python, settings=options)
             if worker_python is not None
             else solve_contact_qp_osqp(problem, settings=options)
         )
+        iteration_solver_wall_seconds = time.perf_counter() - solver_started
+        solver_wall_seconds += iteration_solver_wall_seconds
         solution_report = dict(solution.report)
         solution_report.update(
             {
@@ -880,6 +1094,9 @@ def finish_sqp(
                 "guard_pool_size": len(guards_by_key),
                 "trust_scale": trust_scale,
                 "separation_margin": problem.separation_margin,
+                "rotations_enabled": rotations_enabled,
+                "assembly_seconds": iteration_assembly_seconds,
+                "solver_wall_seconds": iteration_solver_wall_seconds,
             }
         )
         solver_reports.append(solution_report)
@@ -894,15 +1111,28 @@ def finish_sqp(
         trial_evaluation = evaluation
         trial_merit = _joint_merit(evaluation, baseline)
         current_contact_keys = {
-            (contact.first, contact.second, contact.kind)
+            _constraint_key(contact.first, contact.second, contact.axis, contact.kind)
             for contact in evaluation.contacts
         }
         new_guards = 0
-        for line_step in range(options.max_line_search_steps):
-            fraction = 0.5**line_step
-            trial_population = apply_rigid_increment(
-                population, rigid, step_fraction=fraction
-            )
+        refreshed_guards = 0
+        observed_candidate_guard_keys: set[_ContactKey] = set()
+        iteration_contact_seconds = 0.0
+        iteration_line_search_evaluations = 0
+        selected_guard_fraction = 0.0
+        discarded_candidate_guards = 0
+        cleared_guards = 0
+        line_search_trials: list[dict[str, Any]] = []
+        line_search_started = time.perf_counter()
+        fractions = _line_search_fractions(options)
+
+        def evaluate_fraction(fraction: float):
+            nonlocal iteration_contact_seconds
+            nonlocal iteration_line_search_evaluations
+            nonlocal line_search_contact_seconds
+            nonlocal line_search_evaluations_total
+            trial_population = apply_rigid_increment(population, rigid, step_fraction=fraction)
+            contact_started = time.perf_counter()
             candidate_evaluation = evaluate_contacts(
                 trial_population,
                 lower,
@@ -910,34 +1140,139 @@ def finish_sqp(
                 tolerance=tolerance,
                 clearance=clearance,
             )
-            for contact in candidate_evaluation.contacts:
-                key = (contact.first, contact.second, contact.kind)
-                if key in current_contact_keys:
-                    continue
-                if key not in guards_by_key:
-                    new_guards += 1
-                guards_by_key[key] = GuardConstraint(
-                    contact.first,
-                    contact.second,
-                    contact.axis,
-                    contact.kind,
-                )
+            contact_seconds = time.perf_counter() - contact_started
+            iteration_contact_seconds += contact_seconds
+            line_search_contact_seconds += contact_seconds
+            iteration_line_search_evaluations += 1
+            line_search_evaluations_total += 1
+            candidate_guards = _candidate_guards(
+                candidate_evaluation,
+                current_contact_keys,
+                population,
+                lower=lower,
+                upper=upper,
+                tolerance=tolerance,
+                clearance=clearance,
+            )
+            observed_candidate_guard_keys.update(candidate_guards)
             accept, _, candidate_merit = _accept_trial(
                 evaluation, candidate_evaluation, baseline, options
             )
-            if accept:
-                population = trial_population
-                trial_evaluation = candidate_evaluation
-                trial_merit = candidate_merit
-                accepted_fraction = fraction
-                accepted = True
-                break
+            candidate_contact_keys = {
+                _constraint_key(contact.first, contact.second, contact.axis, contact.kind)
+                for contact in candidate_evaluation.contacts
+            }
+            protected_guard_violations = candidate_contact_keys.intersection(guards_by_key)
+            if protected_guard_violations:
+                # La factibilidad lineal del QP admite un residuo numérico. La
+                # comprobación geométrica posterior debe conservar, sin
+                # excepción, todas las separaciones que motivaron este episodio
+                # de cortes antes de poder limpiar el pool.
+                accept = False
+            line_search_trials.append(
+                {
+                    "fraction": fraction,
+                    "contact_count": candidate_evaluation.contact_count,
+                    "wall_contact_count": candidate_evaluation.wall_contact_count,
+                    "sum_delta_squared": 2.0 * candidate_evaluation.energy,
+                    "maximum_penetration": candidate_evaluation.maximum_penetration,
+                    "new_contact_keys": len(candidate_guards),
+                    "protected_guard_violations": len(protected_guard_violations),
+                    "accepted_by_filter": accept,
+                    "contact_evaluation_seconds": contact_seconds,
+                }
+            )
+            return (
+                trial_population,
+                candidate_evaluation,
+                candidate_guards,
+                accept,
+                candidate_merit,
+            )
+
+        boundary_fraction = fractions[-1]
+        selected_guards: dict[_ContactKey, GuardConstraint] = {}
+        if rotations_enabled:
+            # Con rotaciones, el contacto a lo largo de la fracción no es
+            # monótono: cambiar el soporte puede hacer que 1/64 choque aunque
+            # el endpoint completo sea válido. Se conserva el backtracking
+            # descendente y solo se comprometen los guards de la frontera si
+            # ninguna fracción resulta aceptable.
+            boundary_guards: dict[_ContactKey, GuardConstraint] = {}
+            for fraction in fractions:
+                candidate = evaluate_fraction(fraction)
+                (
+                    candidate_population,
+                    candidate_evaluation,
+                    candidate_guards,
+                    candidate_accept,
+                    candidate_merit,
+                ) = candidate
+                if fraction == boundary_fraction:
+                    boundary_guards = candidate_guards
+                if candidate_accept:
+                    population = candidate_population
+                    trial_evaluation = candidate_evaluation
+                    trial_merit = candidate_merit
+                    accepted_fraction = fraction
+                    accepted = True
+                    break
+            if not accepted and boundary_guards:
+                selected_guard_fraction = boundary_fraction
+                selected_guards = boundary_guards
+        else:
+            # Durante la generación traslacional de cortes se prueba primero la
+            # frontera causal. Si descubre otra pareja, se relinealiza antes de
+            # gastar evaluaciones en pasos mayores; si no, se buscan endpoints
+            # aceptables en orden descendente.
+            boundary = evaluate_fraction(boundary_fraction)
+            (
+                boundary_population,
+                boundary_evaluation,
+                boundary_guards,
+                boundary_accept,
+                boundary_merit,
+            ) = boundary
+            if not boundary_accept and boundary_guards:
+                selected_guard_fraction = boundary_fraction
+                selected_guards = boundary_guards
+            else:
+                for fraction in fractions[:-1]:
+                    candidate = evaluate_fraction(fraction)
+                    (
+                        candidate_population,
+                        candidate_evaluation,
+                        _,
+                        candidate_accept,
+                        candidate_merit,
+                    ) = candidate
+                    if candidate_accept:
+                        population = candidate_population
+                        trial_evaluation = candidate_evaluation
+                        trial_merit = candidate_merit
+                        accepted_fraction = fraction
+                        accepted = True
+                        break
+                if not accepted and boundary_accept:
+                    population = boundary_population
+                    trial_evaluation = boundary_evaluation
+                    trial_merit = boundary_merit
+                    accepted_fraction = boundary_fraction
+                    accepted = True
+        iteration_line_search_seconds = time.perf_counter() - line_search_started
+        line_search_wall_seconds += iteration_line_search_seconds
         if accepted:
             evaluation = trial_evaluation
             stalled = 0
+            # Los contactos del estado aceptado serán filas activas del próximo
+            # QP. Los guards solo sirven durante un episodio rechazado; retener
+            # los observados en otros candidatos acopla pares transitorios.
+            cleared_guards = len(guards_by_key)
+            guards_by_key.clear()
+            discarded_candidate_guards = len(observed_candidate_guard_keys)
             if accepted_fraction >= 0.5:
                 trust_scale = min(1.0, trust_scale * options.trust_growth)
-            elif accepted_fraction <= options.trust_shrink_step_fraction:
+            elif _accepted_fraction_requires_trust_shrink(accepted_fraction, options):
                 # Aceptar repetidamente una fracción mínima de retroceso indica
                 # que el paso convexo excede su radio útil de linealización. Se
                 # reduce el próximo QP en vez de aplicar fracciones cada vez
@@ -947,20 +1282,40 @@ def finish_sqp(
                     trust_scale * options.trust_shrink,
                 )
         else:
+            # El probe frontera aporta las restricciones no lineales realmente
+            # inminentes. Se mantienen como planos duros y se actualiza su eje
+            # desde la violación finita más reciente.
+            if selected_guards:
+                for key, guard in selected_guards.items():
+                    if key in guards_by_key:
+                        refreshed_guards += 1
+                    else:
+                        new_guards += 1
+                    guards_by_key[key] = guard
+                discarded_candidate_guards = len(
+                    observed_candidate_guard_keys.difference(selected_guards)
+                )
+            # Descubrir una restricción no constituye progreso geométrico y no
+            # reinicia el límite. Mientras el working set cambie se conserva el
+            # radio para resolver de nuevo la misma región; si no cambia, se
+            # reduce el radio porque la dirección está genuinamente estancada.
             if new_guards > 0:
-                # Un intento no lineal rechazado puede revelar contactos ausentes
-                # del modelo convexo actual. Añadir sus planos de corte actualiza
-                # sustancialmente el modelo y no prueba que esté estancado. Se
-                # vuelve a resolver con el mismo radio de confianza antes de
-                # contar o reducir una iteración realmente sin progreso.
+                # Un working set que todavía crece no es una meseta: el QP de
+                # la próxima ronda será distinto. El presupuesto exterior de
+                # iteraciones sigue acotando la complejidad total.
                 stalled = 0
             else:
                 stalled += 1
-                trust_scale *= options.trust_shrink
-                if trust_scale < options.minimum_trust_scale:
+            if not selected_guards or new_guards == 0:
+                next_trust_scale = trust_scale * options.trust_shrink
+                trust_scale = max(options.minimum_trust_scale, next_trust_scale)
+                if next_trust_scale < options.minimum_trust_scale:
                     reason = "minimum_trust_region_reached"
-                elif stalled >= options.max_stalled_iterations:
-                    reason = "joint_metrics_stalled"
+            if (
+                stalled >= options.max_stalled_iterations
+                and reason != "minimum_trust_region_reached"
+            ):
+                reason = "joint_metrics_stalled"
         if iteration % options.trace_interval == 0 or not accepted or evaluation.contact_count == 0:
             trace.append(
                 StepMetrics(
@@ -980,6 +1335,19 @@ def finish_sqp(
                         "maximum_slack": maximum_slack,
                         "guard_pool_size": len(guards_by_key),
                         "new_guards": new_guards,
+                        "refreshed_guards": refreshed_guards,
+                        "cleared_guards": cleared_guards,
+                        "observed_candidate_guards": len(observed_candidate_guard_keys),
+                        "discarded_candidate_guards": discarded_candidate_guards,
+                        "selected_guard_fraction": selected_guard_fraction,
+                        "line_search_evaluations": iteration_line_search_evaluations,
+                        "line_search_trials": line_search_trials,
+                        "contact_evaluation_seconds": iteration_contact_seconds,
+                        "line_search_wall_seconds": iteration_line_search_seconds,
+                        "qp_assembly_seconds": iteration_assembly_seconds,
+                        "solver_wall_seconds": iteration_solver_wall_seconds,
+                        "rotations_enabled": rotations_enabled,
+                        "stalled_iterations": stalled,
                         "solver_status": solution.status,
                         "solver_iterations": solution.iterations,
                         "solver_seconds": solution.solve_seconds,
@@ -999,6 +1367,7 @@ def finish_sqp(
         if reason in {"minimum_trust_region_reached", "joint_metrics_stalled"}:
             break
 
+    validation_started = time.perf_counter()
     validation = (
         independent_validate_exact(
             population,
@@ -1010,6 +1379,7 @@ def finish_sqp(
         if evaluation.contact_count == 0
         else validation_from_known_contacts(population, evaluation)
     )
+    validation_seconds = time.perf_counter() - validation_started
     success = evaluation.contact_count == 0 and validation.valid
     if evaluation.contact_count == 0 and not validation.valid:
         reason = "independent_validation_failed"
@@ -1031,14 +1401,19 @@ def finish_sqp(
         },
         "maximum_last_qp_slack": maximum_slack,
         "guard_pool_size": len(guards_by_key),
+        "initial_contact_evaluation_seconds": initial_contact_seconds,
+        "line_search_evaluations": line_search_evaluations_total,
+        "line_search_contact_evaluation_seconds": line_search_contact_seconds,
+        "line_search_wall_seconds": line_search_wall_seconds,
+        "qp_assembly_seconds": qp_assembly_seconds,
+        "solver_wall_seconds": solver_wall_seconds,
+        "validation_seconds": validation_seconds,
         "validation": validation.report,
         "settings": asdict(options),
         "solver_reports": solver_reports,
         "trace": trace.as_list(),
     }
-    return SqpFinishResult(
-        tuple(population), success, iterations_used, validation, trace, report
-    )
+    return SqpFinishResult(tuple(population), success, iterations_used, validation, trace, report)
 
 
 __all__ = [

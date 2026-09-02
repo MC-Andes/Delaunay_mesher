@@ -10,7 +10,7 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
 import tempfile
@@ -36,13 +36,19 @@ from .config import (
 from .export_2d import write_2d
 from .export_3d import write_3d
 from .placement import PlacementError, PlacementSettings, place_shapes
+from .packing.irregular_slot_packing import certified_slot_portfolio_problems
+from .packing.pybullet_sqp_exact import BACKEND_ALGORITHM_VERSION
+from .packing.sqp_exact_finish import (
+    relaxation_attempt_history_valid,
+    sqp_worker_provenance_valid,
+)
 from .preview import write_previews
 from .roundtrip import read_2d, read_3d, validate_roundtrip
 from .shape_generation import (
     ConvexParticle,
     ShapeGenerationError,
     equivalent_diameter,
-    generate_shapes,
+    generate_shape,
     measure_aspect_ratio,
     polygon_signed_area,
     polyhedron_volume,
@@ -267,17 +273,30 @@ def _make_shapes(config: CampaignConfig, case: CaseSpec, sample: SampleResult) -
     else:
         vertex_count = int(shape["vertex_count"])
         count_settings = {"vertex_count_range": (vertex_count, vertex_count)}
-    return generate_shapes(
-        sample.inclusions,
-        generation_dimension,
-        derive_subseed(case.seed, "shape_generation"),
-        **count_settings,
-        radial_jitter=float(shape["radial_jitter"]),
-        elongated_aspect_range=config.elongated_particles.aspect_ratio_range,
-        regular_aspect_range=tuple(shape["regular_aspect_ratio_range"]),
-        elongated_threshold=config.elongated_particles.threshold,
-        min_feature_size=minimum_feature,
-        min_face_area=minimum_face_area if generation_dimension == 3 else 0.0,
+    return tuple(
+        generate_shape(
+            inclusion,
+            generation_dimension,
+            derive_subseed(case.seed, "irregular_shape", int(inclusion.particle_id)),
+            **count_settings,
+            radial_jitter=float(shape["radial_jitter"]),
+            elongated_aspect_range=config.elongated_particles.aspect_ratio_range,
+            regular_aspect_range=tuple(shape["regular_aspect_ratio_range"]),
+            elongated_threshold=config.elongated_particles.threshold,
+            min_feature_size=minimum_feature,
+            min_face_area=minimum_face_area if generation_dimension == 3 else 0.0,
+            minimum_irregularity=float(shape.get("minimum_irregularity", 0.06)),
+            minimum_parallel_angle_degrees=float(
+                shape.get("minimum_parallel_angle_degrees", 2.0)
+            ),
+            minimum_radial_separation_ratio=float(
+                shape.get("minimum_radial_separation_ratio", 0.0)
+            ),
+            polyhedron_strategy=str(
+                shape.get("polyhedron_strategy", "random_halfspaces")
+            ),
+        )
+        for inclusion in sample.inclusions
     )
 
 
@@ -331,8 +350,81 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
             "no es un mapping"
         )
     failures: list[str] = []
+    if report.get("backend") != "pybullet_sqp_exact":
+        failures.append("backend no es pybullet_sqp_exact")
+    if report.get("algorithm_version") != BACKEND_ALGORITHM_VERSION:
+        failures.append(f"algorithm_version no es {BACKEND_ALGORITHM_VERSION}")
     if report.get("success") is not True:
         failures.append("success no es true")
+    if type(report.get("restart_index")) is not int or report.get(
+        "restart_index"
+    ) != 0:
+        failures.append("restart_index no es el entero cero")
+    if type(report.get("restarts_used")) is not int or report.get(
+        "restarts_used"
+    ) != 0:
+        failures.append("restarts_used no es el entero cero")
+
+    initialization = report.get("initialization")
+    initial_metrics = (
+        initialization.get("initial_metrics")
+        if isinstance(initialization, Mapping)
+        else None
+    )
+    initializer_by_strategy = {
+        "deterministic_global_layers_maxrect": (
+            "certified_zero_contact_global_layers_maxrect"
+        ),
+        "deterministic_terminal_layer_exact_continuation": (
+            "certified_zero_contact_terminal_layer_exact_continuation"
+        ),
+    }
+    initialization_strategy = (
+        initialization.get("strategy")
+        if isinstance(initialization, Mapping)
+        else None
+    )
+    if (
+        not isinstance(initialization, Mapping)
+        or initialization_strategy not in initializer_by_strategy
+        or initialization.get("initial_state_exactly_separated") is not True
+        or not isinstance(initial_metrics, Mapping)
+        or set(initial_metrics)
+        != {
+            "contact_count",
+            "wall_contact_count",
+            "sum_delta_squared",
+            "maximum_penetration",
+        }
+        or any(
+            isinstance(initial_metrics[name], bool)
+            or not isinstance(initial_metrics[name], (int, float, np.number))
+            or not math.isfinite(float(initial_metrics[name]))
+            or float(initial_metrics[name]) != 0.0
+            for name in initial_metrics
+        )
+    ):
+        failures.append("el estado inicial no demuestra separación exacta")
+    pipeline = report.get("pipeline")
+    if (
+        not isinstance(pipeline, Mapping)
+        or pipeline.get("initializer")
+        != initializer_by_strategy.get(initialization_strategy)
+    ):
+        failures.append("el inicializador certificado cambió")
+    certificate_problems = certified_slot_portfolio_problems(
+        initialization,
+        particle_count=report.get("particle_count"),
+        seed=report.get("seed"),
+        box_lower=report.get("box_lower"),
+        box_upper=report.get("box_upper"),
+        separation=report.get("clearance"),
+        tolerance=report.get("tolerance"),
+    )
+    failures.extend(
+        f"certificado del portafolio estructural 3D inválido: {problem}"
+        for problem in certificate_problems
+    )
 
     scale = report.get("final_uniform_scale")
     if (
@@ -369,10 +461,44 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
             failures.append("identity_and_shape.uniform_scale no coincide")
 
     full_scale_succeeded = report.get("full_scale_solver_succeeded")
+    full_scale_attempted = report.get("full_scale_solver_attempted")
+    sqp_worker_executed = report.get("sqp_worker_executed")
+    pybullet_worker_executed = report.get("pybullet_worker_executed")
+    terminal_scale_policy = report.get("terminal_scale_policy")
     relaxation = report.get("uniform_scale_relaxation")
+    if terminal_scale_policy not in (
+        "full_scale_first",
+        "prefer_relaxed_0.999",
+    ):
+        failures.append("terminal_scale_policy no es una política aprobada")
+    if full_scale_attempted not in (True, False):
+        failures.append("full_scale_solver_attempted no es booleano")
+    if sqp_worker_executed not in (True, False):
+        failures.append("sqp_worker_executed no es booleano")
+    if pybullet_worker_executed not in (True, False):
+        failures.append("pybullet_worker_executed no es booleano")
+    pybullet_report = report.get("pybullet")
+    if not isinstance(pybullet_report, Mapping):
+        failures.append("pybullet no contiene procedencia")
+    elif pybullet_report.get("worker_executed") is not pybullet_worker_executed:
+        failures.append("pybullet difiere sobre la ejecución real del worker")
+    elif pybullet_worker_executed is False and not (
+        pybullet_report.get("skipped") is True
+        and pybullet_report.get("reason")
+        == "skipped_certified_zero_contact_initialization"
+    ):
+        failures.append("la omisión de PyBullet no tiene certificado inicial")
+    if terminal_scale_policy == "full_scale_first" and full_scale_attempted is not True:
+        failures.append("full_scale_first debe ejecutar el solucionador a escala 1")
+    if full_scale_attempted is False and (
+        terminal_scale_policy != "prefer_relaxed_0.999" or scale != 0.999
+    ):
+        failures.append("solo la ruta temprana 0.999 puede omitir el SQP")
     if scale == 1.0:
         if full_scale_succeeded is not True:
             failures.append("full_scale_solver_succeeded no es true a escala 1")
+        if full_scale_attempted is not True:
+            failures.append("escala 1 no demuestra ejecución del solucionador")
         if relaxation is not None:
             failures.append("escala 1 no debe declarar relajación uniforme")
     elif scale == 0.999:
@@ -412,6 +538,7 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
             failures.append("full_scale_solver_succeeded no es false a escala 0.999")
         if not (
             isinstance(relaxation, Mapping)
+            and relaxation.get("attempted") is True
             and relaxation.get("success") is True
             and relaxation.get("uniform_scale") == 0.999
             and relaxed_zero
@@ -421,6 +548,76 @@ def _validate_pybullet_sqp_exact_report(report: Mapping[str, Any]) -> None:
             and relaxed_audit.get("valid") is True
         ):
             failures.append("evidencia de relajación uniforme 0.999 inválida")
+
+    finish_report = report.get("sqp_exact")
+    versions = report.get("versions")
+    if not isinstance(finish_report, Mapping):
+        failures.append("sqp_exact no contiene el reporte de terminación")
+    else:
+        if finish_report.get("final_uniform_scale") != scale:
+            failures.append("sqp_exact difiere sobre la escala final")
+        if finish_report.get("full_scale_solver_succeeded") is not full_scale_succeeded:
+            failures.append("sqp_exact difiere sobre el éxito a escala completa")
+        if finish_report.get("uniform_scale_relaxation") != relaxation:
+            failures.append("sqp_exact difiere sobre la relajación uniforme")
+        if finish_report.get("full_scale_solver_attempted") is not full_scale_attempted:
+            failures.append("sqp_exact difiere sobre la ejecución del solucionador")
+        if finish_report.get("sqp_worker_executed") is not sqp_worker_executed:
+            failures.append("sqp_exact difiere sobre la ejecución real del worker SQP")
+        if finish_report.get("terminal_scale_policy") != terminal_scale_policy:
+            failures.append("sqp_exact difiere sobre la política de escala")
+        if not sqp_worker_provenance_valid(finish_report):
+            failures.append("procedencia de ejecución del worker SQP inválida")
+        if full_scale_attempted is False:
+            if any(
+                finish_report.get(name) is not None
+                for name in ("sqp", "exact_handoff", "post_exact_sqp", "final_exact")
+            ):
+                failures.append("la ruta temprana declara etapas SQP no ejecutadas")
+            if finish_report.get("continuation_stages") != []:
+                failures.append("la ruta temprana declara continuaciones SQP")
+        elif not isinstance(finish_report.get("sqp"), Mapping):
+            failures.append("la ruta completa no contiene evidencia SQP")
+
+        if not relaxation_attempt_history_valid(finish_report):
+            failures.append("historial de intentos 0.999 incompleto o incoherente")
+
+    if not isinstance(versions, Mapping):
+        failures.append("versions no contiene procedencia de workers")
+    elif sqp_worker_executed is False:
+        if versions.get("osqp") != [] or any(
+            versions.get(name) is not None
+            for name in (
+                "sqp_worker_python",
+                "sqp_worker_executable",
+                "sqp_numpy",
+            )
+        ):
+            failures.append("el reporte finge versiones de un worker SQP no ejecutado")
+    elif (
+        not isinstance(versions.get("osqp"), list)
+        or not versions["osqp"]
+        or any(
+            not isinstance(versions.get(name), str) or not versions[name].strip()
+            for name in (
+                "sqp_worker_python",
+                "sqp_worker_executable",
+                "sqp_numpy",
+            )
+        )
+    ):
+        failures.append("la ruta completa no demuestra procedencia del worker SQP")
+    if isinstance(versions, Mapping):
+        pybullet_versions = (
+            versions.get("pybullet_distribution"),
+            versions.get("pybullet_api_version"),
+        )
+        if pybullet_worker_executed is False and pybullet_versions != (None, None):
+            failures.append("el reporte finge versiones de un worker PyBullet no ejecutado")
+        elif pybullet_worker_executed is True and any(
+            value is None for value in pybullet_versions
+        ):
+            failures.append("la ruta PyBullet ejecutada no demuestra sus versiones")
     if failures:
         raise ValidationError(
             "pybullet_sqp_exact rechazado antes de exportar: " + "; ".join(failures)
@@ -504,6 +701,12 @@ def generate_case(
     placement_backend = str(config.placement.get("backend", "legacy_growth"))
     if placement_backend == "pybullet_sqp_exact":
         _validate_pybullet_sqp_exact_report(placement.report)
+    elif placement_backend == "irregular_slot_2d":
+        from .packing.irregular_slot_packing_2d import (
+            validate_irregular_slot_2d_report,
+        )
+
+        validate_irregular_slot_2d_report(placement.report)
     domain = _lengths(config)
     particles: Sequence[object] = placement.particles
     expected_elongated_fraction: float | None = sample.report.target_elongated_fraction
@@ -534,7 +737,15 @@ def generate_case(
                 "note": "La distribución observada en el plano no se fuerza a igualar la volumétrica.",
             },
         )
-    expected_fraction = math.fsum(float(getattr(item, "target_measure")) for item in particles) / math.prod(domain)
+    realized_target_fraction = (
+        math.fsum(float(getattr(item, "target_measure")) for item in particles)
+        / math.prod(domain)
+    )
+    expected_fraction = (
+        realized_target_fraction
+        if config.sampling_policy is SamplingPolicy.STEREOLOGICAL_SECTION
+        else float(config.coarse_aggregate[case.coarse_aggregate_code])
+    )
     geometry_report = validate_geometry(
         particles,
         domain,
@@ -552,6 +763,24 @@ def generate_case(
             else tuple(config.shape_generation["face_count_range"])
         ),
         minimum_feature_size=float(config.shape_generation["minimum_feature_size"]),
+        minimum_irregularity=float(
+            config.shape_generation.get("minimum_irregularity", 0.06)
+        ),
+        minimum_parallel_angle_degrees=float(
+            config.shape_generation.get("minimum_parallel_angle_degrees", 2.0)
+        ),
+        minimum_radial_separation_ratio=float(
+            config.shape_generation.get("minimum_radial_separation_ratio", 0.0)
+        ),
+        minimum_unique_shape_fraction=0.99,
+        maximum_shape_fingerprint_multiplicity=2,
+        require_face_count_diversity=True,
+        require_irregularity_diversity=True,
+        measure_tolerance=(
+            1.0e-8
+            if config.sampling_policy is SamplingPolicy.STEREOLOGICAL_SECTION
+            else float(config.sampling_tolerance)
+        ),
         overlap_tolerance=float(config.placement["tolerance"]),
     )
     topology = build_topology(
@@ -602,7 +831,7 @@ def generate_case(
         "element_count": len(topology.elements),
         "files": files,
     }
-    if placement_backend == "pybullet_sqp_exact":
+    if placement_backend in ("pybullet_sqp_exact", "irregular_slot_2d"):
         row.update(
             {
                 "placement_backend": placement_backend,
@@ -887,8 +1116,15 @@ def _valid_resumable_case(
         if row.get("seed") != str(case.seed):
             return False
         backend = str(config.placement.get("backend", "legacy_growth"))
-        if backend == "pybullet_sqp_exact":
-            _validate_pybullet_sqp_exact_report(placement)
+        if backend in ("pybullet_sqp_exact", "irregular_slot_2d"):
+            if backend == "pybullet_sqp_exact":
+                _validate_pybullet_sqp_exact_report(placement)
+            else:
+                from .packing.irregular_slot_packing_2d import (
+                    validate_irregular_slot_2d_report,
+                )
+
+                validate_irregular_slot_2d_report(placement)
             if row.get("placement_backend") != backend:
                 return False
             for field in (
@@ -941,11 +1177,19 @@ def _load_resumable_rows(
 
 
 def _isolated_canary_path_allowed(
-    *, repository: Path, requested_outdir: Path, resolved_outdir: Path, case_id: str
+    *,
+    repository: Path,
+    requested_outdir: Path,
+    resolved_outdir: Path,
+    case_id: str,
+    approved_root_relative: Path = Path(
+        "output/packing_research/gate_e/cli_canaries"
+    ),
+    protected_campaign_relative: Path = Path(
+        "output/external_campaign_3d_w100"
+    ),
 ) -> bool:
-    approved_root = (
-        repository / "output" / "packing_research" / "gate_e" / "cli_canaries"
-    )
+    approved_root = repository / approved_root_relative
     lexical = Path(
         os.path.abspath(os.path.expanduser(os.fspath(requested_outdir)))
     )
@@ -965,9 +1209,7 @@ def _isolated_canary_path_allowed(
     resolved_approved = approved_root.resolve(strict=False)
     if resolved_outdir.parent != resolved_approved:
         return False
-    official = (repository / "output" / "external_campaign_3d_w100").resolve(
-        strict=False
-    )
+    official = (repository / protected_campaign_relative).resolve(strict=False)
     if (
         resolved_outdir == official
         or official in resolved_outdir.parents
@@ -979,11 +1221,29 @@ def _isolated_canary_path_allowed(
 
 def _inside_official_campaign_tree(path: str | Path) -> bool:
     repository = Path(__file__).resolve().parents[1]
-    official = (repository / "output" / "external_campaign_3d_w100").resolve(
-        strict=False
+    officials = (
+        (repository / "output" / "external_campaign_3d_w100").resolve(
+            strict=False
+        ),
+        (
+            repository / "output" / "external_campaign_irregular_3d_w100"
+        ).resolve(strict=False),
+        (
+            repository / "output" / "external_campaign_3d_w100_randomized_v2"
+        ).resolve(strict=False),
+        (
+            repository
+            / "output"
+            / "external_campaign_3d_w100_randomized_v3_irregular"
+        ).resolve(strict=False),
+        (
+            repository
+            / "output"
+            / "external_campaign_2d_randomized_v3_irregular"
+        ).resolve(strict=False),
     )
     candidate = Path(path).expanduser().resolve(strict=False)
-    return candidate == official or official in candidate.parents
+    return any(candidate == official or official in candidate.parents for official in officials)
 
 
 def _production_campaign_access(
@@ -1004,50 +1264,109 @@ def _production_campaign_access(
     backend = str(config.placement.get("backend", "legacy_growth"))
     authorization = getattr(args, "authorization", None)
     repository = Path(__file__).resolve().parents[1]
-    official_root = (repository / "output" / "external_campaign_3d_w100").resolve(
-        strict=False
-    )
-    overlaps_official = (
-        outdir == official_root
-        or official_root in outdir.parents
-        or outdir in official_root.parents
-    )
-    if overlaps_official and (backend != "pybullet_sqp_exact" or authorization is None):
-        raise ExternalPostprocessError(
-            "El output oficial y todos sus descendientes están protegidos: "
-            "solo pybullet_sqp_exact con una autorización válida de Puerta E puede accederlos"
-        )
-    if backend != "pybullet_sqp_exact":
-        if authorization is not None:
-            raise ExternalPostprocessError(
-                "--authorization solo aplica al backend pybullet_sqp_exact"
-            )
-        return None
-
     from .gate_e_authorization import (
-        PRODUCTION_CONFIG_RELATIVE,
-        PRODUCTION_CONFIG_SHA256,
+        OFFICIAL_CAMPAIGN_RELATIVE as LEGACY_OFFICIAL_CAMPAIGN_RELATIVE,
+        PRODUCTION_CONFIG_RELATIVE as LEGACY_PRODUCTION_CONFIG_RELATIVE,
+        PRODUCTION_CONFIG_SHA256 as LEGACY_PRODUCTION_CONFIG_SHA256,
+    )
+    from .irregular_campaign import (
+        CANARY_ROOT_RELATIVE as IRREGULAR_CANARY_ROOT_RELATIVE,
+        OFFICIAL_CAMPAIGN_RELATIVE as IRREGULAR_OFFICIAL_CAMPAIGN_RELATIVE,
+        PRODUCTION_CONFIG_RELATIVE as IRREGULAR_PRODUCTION_CONFIG_RELATIVE,
+        PRODUCTION_CONFIG_SHA256 as IRREGULAR_PRODUCTION_CONFIG_SHA256,
+    )
+    from .irregular_campaign_2d import (
+        CANARY_ROOT_RELATIVE as IRREGULAR_2D_CANARY_ROOT_RELATIVE,
+        OFFICIAL_CAMPAIGN_RELATIVE as IRREGULAR_2D_OFFICIAL_CAMPAIGN_RELATIVE,
+        PRODUCTION_CONFIG_RELATIVE as IRREGULAR_2D_PRODUCTION_CONFIG_RELATIVE,
+        PRODUCTION_CONFIG_SHA256 as IRREGULAR_2D_PRODUCTION_CONFIG_SHA256,
     )
 
-    expected_config = repository.joinpath(*PRODUCTION_CONFIG_RELATIVE.parts)
+    protected_roots = tuple(
+        repository.joinpath(*relative.parts).resolve(strict=False)
+        for relative in (
+            LEGACY_OFFICIAL_CAMPAIGN_RELATIVE,
+            IRREGULAR_OFFICIAL_CAMPAIGN_RELATIVE,
+            IRREGULAR_2D_OFFICIAL_CAMPAIGN_RELATIVE,
+        )
+    )
+    overlaps_official = any(
+        outdir == root or root in outdir.parents or outdir in root.parents
+        for root in protected_roots
+    )
     raw_config = Path(
         os.path.abspath(os.path.expanduser(os.fspath(args.config)))
     )
     supplied_config = raw_config.resolve(strict=False)
-    if (
-        supplied_config != expected_config
-        or raw_config.is_symlink()
-        or not supplied_config.is_file()
-        or hashlib.sha256(supplied_config.read_bytes()).hexdigest()
-        != PRODUCTION_CONFIG_SHA256
-    ):
+    supplied_sha256 = (
+        hashlib.sha256(supplied_config.read_bytes()).hexdigest()
+        if supplied_config.is_file() and not raw_config.is_symlink()
+        else None
+    )
+    profiles = (
+        {
+            "name": "legacy",
+            "config": repository.joinpath(*LEGACY_PRODUCTION_CONFIG_RELATIVE.parts),
+            "sha256": LEGACY_PRODUCTION_CONFIG_SHA256,
+            "official": LEGACY_OFFICIAL_CAMPAIGN_RELATIVE,
+            "canary": Path("output/packing_research/gate_e/cli_canaries"),
+            "authorization": "legacy",
+            "backend": "pybullet_sqp_exact",
+        },
+        {
+            "name": "irregular",
+            "config": repository.joinpath(*IRREGULAR_PRODUCTION_CONFIG_RELATIVE.parts),
+            "sha256": IRREGULAR_PRODUCTION_CONFIG_SHA256,
+            "official": IRREGULAR_OFFICIAL_CAMPAIGN_RELATIVE,
+            "canary": Path(*IRREGULAR_CANARY_ROOT_RELATIVE.parts),
+            "authorization": "irregular",
+            "backend": "pybullet_sqp_exact",
+        },
+        {
+            "name": "irregular_2d",
+            "config": repository.joinpath(
+                *IRREGULAR_2D_PRODUCTION_CONFIG_RELATIVE.parts
+            ),
+            "sha256": IRREGULAR_2D_PRODUCTION_CONFIG_SHA256,
+            "official": IRREGULAR_2D_OFFICIAL_CAMPAIGN_RELATIVE,
+            "canary": Path(*IRREGULAR_2D_CANARY_ROOT_RELATIVE.parts),
+            "authorization": "irregular_2d",
+            "backend": "irregular_slot_2d",
+        },
+    )
+    profile = next(
+        (
+            item
+            for item in profiles
+            if supplied_config == item["config"]
+            and supplied_sha256 == item["sha256"]
+            and backend == item["backend"]
+        ),
+        None,
+    )
+    if overlaps_official and (profile is None or authorization is None):
         raise ExternalPostprocessError(
-            "pybullet_sqp_exact requiere la configuración productiva exacta y su SHA-256 aprobado"
+            "El output oficial y todos sus descendientes están protegidos: "
+            "se requiere la configuración, el backend y la autorización productiva exactos"
         )
+    if profile is None and authorization is not None:
+        raise ExternalPostprocessError(
+            "--authorization requiere una configuración y un backend productivos registrados"
+        )
+    if profile is None and backend == "pybullet_sqp_exact":
+        raise ExternalPostprocessError(
+            "pybullet_sqp_exact requiere una configuración productiva registrada "
+            "y su SHA-256 aprobado"
+        )
+    if profile is None:
+        return None
+    official_relative = profile["official"]
+    assert isinstance(official_relative, PurePosixPath)
+    official_root = repository.joinpath(*official_relative.parts).resolve(strict=False)
 
     if args.overwrite:
         raise ExternalPostprocessError(
-            "pybullet_sqp_exact rechaza --overwrite: los casos históricos "
+            "los perfiles productivos rechazan --overwrite: sus casos "
             "protegidos nunca pueden limpiarse ni regenerarse"
         )
 
@@ -1063,15 +1382,17 @@ def _production_campaign_access(
             requested_outdir=args.outdir,
             resolved_outdir=outdir,
             case_id=case_id,
+            approved_root_relative=profile["canary"],
+            protected_campaign_relative=Path(*official_relative.parts),
         )
     )
     if authorization is None:
         if not isolated_canary:
             raise ExternalPostprocessError(
-                "Puerta E cerrada: pybullet_sqp_exact requiere --authorization "
+                "Puerta E cerrada: el perfil productivo requiere --authorization "
                 "para selección múltiple/completa, --limit, salidas existentes "
                 "o --resume. Solo se permite un --case aislado en un outdir nuevo "
-                "output/packing_research/gate_e/cli_canaries/<case_id>_runNN."
+                f"{profile['canary']}/<case_id>_runNN."
             )
         return {
             "mode": "isolated_canary",
@@ -1097,23 +1418,62 @@ def _production_campaign_access(
         )
     _preflight_campaign_control_files(outdir)
 
-    from .gate_e_authorization import (
-        GateEAuthorizationError,
-        validate_gate_e_authorization,
-    )
-
-    try:
-        validated = validate_gate_e_authorization(
-            authorization_path=authorization,
-            repository_root=Path(__file__).resolve().parents[1],
-            production_config=args.config,
-            campaign_outdir=outdir,
-            backend=backend,
+    authorization_profile = profile["authorization"]
+    if authorization_profile == "legacy":
+        from .gate_e_authorization import (
+            GateEAuthorizationError,
+            validate_gate_e_authorization,
         )
-    except GateEAuthorizationError as exc:
-        raise ExternalPostprocessError(
-            f"Autorización de Puerta E rechazada: {exc}"
-        ) from exc
+
+        try:
+            validated = validate_gate_e_authorization(
+                authorization_path=authorization,
+                repository_root=Path(__file__).resolve().parents[1],
+                production_config=args.config,
+                campaign_outdir=outdir,
+                backend=backend,
+            )
+        except GateEAuthorizationError as exc:
+            raise ExternalPostprocessError(
+                f"Autorización de Puerta E rechazada: {exc}"
+            ) from exc
+    elif authorization_profile == "irregular":
+        from .irregular_gate_e_authorization import (
+            IrregularGateEAuthorizationError,
+            validate_irregular_gate_e_authorization,
+        )
+
+        try:
+            validated = validate_irregular_gate_e_authorization(
+                authorization_path=authorization,
+                repository_root=Path(__file__).resolve().parents[1],
+                production_config=args.config,
+                campaign_outdir=outdir,
+                backend=backend,
+            )
+        except IrregularGateEAuthorizationError as exc:
+            raise ExternalPostprocessError(
+                f"Autorización irregular de Puerta E rechazada: {exc}"
+            ) from exc
+    else:
+        from .irregular_gate_2d_authorization import (
+            IrregularGate2DAuthorizationError,
+            validate_irregular_gate_2d_authorization,
+        )
+
+        try:
+            validated = validate_irregular_gate_2d_authorization(
+                authorization_path=authorization,
+                repository_root=Path(__file__).resolve().parents[1],
+                production_config=args.config,
+                campaign_outdir=outdir,
+                backend=backend,
+            )
+        except IrregularGate2DAuthorizationError as exc:
+            raise ExternalPostprocessError(
+                f"Autorización irregular 2D rechazada: {exc}"
+            ) from exc
+    validated["authorization_profile"] = authorization_profile
     validated["mode"] = "authorized_campaign"
     return validated
 
@@ -1126,6 +1486,15 @@ def _campaign_execution_lock(outdir: Path, *, enabled: bool):
     if fcntl is None:
         raise ExternalPostprocessError(
             "No está disponible el lock POSIX obligatorio de la campaña productiva"
+        )
+    if outdir.is_symlink():
+        raise ExternalPostprocessError(
+            f"Se rechaza el directorio productivo simbólico: {outdir}"
+        )
+    outdir.mkdir(parents=True, exist_ok=True)
+    if not outdir.is_dir():
+        raise ExternalPostprocessError(
+            f"La salida productiva no es un directorio: {outdir}"
         )
     lock_path = outdir / ".gate_e_campaign.lock"
     if lock_path.is_symlink():
@@ -1253,21 +1622,55 @@ def _generate_campaign_prevalidated(
     def validate_runtime_binding() -> None:
         if not authorized_campaign:
             return
-        from .gate_e_authorization import (
-            GateEAuthorizationError,
-            validate_authorized_runtime_binding,
-        )
-
-        try:
-            validate_authorized_runtime_binding(
-                authorization=production_access,
-                repository_root=Path(__file__).resolve().parents[1],
-                production_config=args.config,
+        authorization_profile = production_access.get("authorization_profile")
+        if authorization_profile == "irregular":
+            from .irregular_gate_e_authorization import (
+                IrregularGateEAuthorizationError,
+                validate_irregular_authorized_runtime_binding,
             )
-        except GateEAuthorizationError as exc:
-            raise ExternalPostprocessError(
-                f"Binding de ejecución autorizado cambió: {exc}"
-            ) from exc
+
+            try:
+                validate_irregular_authorized_runtime_binding(
+                    authorization=production_access,
+                    repository_root=Path(__file__).resolve().parents[1],
+                    production_config=args.config,
+                )
+            except IrregularGateEAuthorizationError as exc:
+                raise ExternalPostprocessError(
+                    f"Binding irregular autorizado cambió: {exc}"
+                ) from exc
+        elif authorization_profile == "irregular_2d":
+            from .irregular_gate_2d_authorization import (
+                IrregularGate2DAuthorizationError,
+                validate_irregular_gate_2d_runtime_binding,
+            )
+
+            try:
+                validate_irregular_gate_2d_runtime_binding(
+                    authorization=production_access,
+                    repository_root=Path(__file__).resolve().parents[1],
+                    production_config=args.config,
+                )
+            except IrregularGate2DAuthorizationError as exc:
+                raise ExternalPostprocessError(
+                    f"Binding irregular 2D autorizado cambió: {exc}"
+                ) from exc
+        else:
+            from .gate_e_authorization import (
+                GateEAuthorizationError,
+                validate_authorized_runtime_binding,
+            )
+
+            try:
+                validate_authorized_runtime_binding(
+                    authorization=production_access,
+                    repository_root=Path(__file__).resolve().parents[1],
+                    production_config=args.config,
+                )
+            except GateEAuthorizationError as exc:
+                raise ExternalPostprocessError(
+                    f"Binding de ejecución autorizado cambió: {exc}"
+                ) from exc
 
     for case in selected:
         case_dir = outdir / "cases" / case.case_id
@@ -1341,7 +1744,15 @@ def _generate_campaign_prevalidated(
             )
         rows.append(row)
         _write_summary(outdir / "campaign_summary.csv", rows)
-    if authorized_campaign:
+    authorization_profile = (
+        production_access.get("authorization_profile")
+        if authorized_campaign
+        else None
+    )
+    if authorized_campaign and authorization_profile not in (
+        "irregular",
+        "irregular_2d",
+    ):
         from .gate_e_authorization import (
             GateEAuthorizationError,
             verify_authorized_historical_inventory,
@@ -1383,13 +1794,53 @@ def _generate_campaign_prevalidated(
                 production_access.get("protected_case_ids", ())
             ),
             "provenance": (
-                "mixed_preserved_historical_and_pybullet_sqp_exact"
+                "irregular_gate_a_authorized_production"
                 if mode == "authorized_campaign"
+                and production_access.get("authorization_profile") == "irregular"
+                else "irregular_2d_gate_authorized_production"
+                if mode == "authorized_campaign"
+                and production_access.get("authorization_profile") == "irregular_2d"
+                else "mixed_preserved_historical_and_pybullet_sqp_exact"
+                if mode == "authorized_campaign"
+                else "isolated_irregular_2d_canary"
+                if production_access.get("authorization_profile") == "irregular_2d"
                 else "isolated_pybullet_sqp_exact_canary"
             ),
         }
     _write_manifest(outdir / "campaign_manifest.json", manifest)
     _write_summary(outdir / "campaign_summary.csv", rows)
+    if authorized_campaign and authorization_profile == "irregular":
+        from .irregular_gate_e_authorization import (
+            IrregularGateEAuthorizationError,
+            verify_irregular_authorized_campaign_results,
+        )
+
+        try:
+            verify_irregular_authorized_campaign_results(
+                authorization=production_access,
+                repository_root=Path(__file__).resolve().parents[1],
+                campaign_outdir=outdir,
+            )
+        except IrregularGateEAuthorizationError as exc:
+            raise ExternalPostprocessError(
+                f"Campaña irregular incompleta o inválida: {exc}"
+            ) from exc
+    elif authorized_campaign and authorization_profile == "irregular_2d":
+        from .irregular_gate_2d_authorization import (
+            IrregularGate2DAuthorizationError,
+            verify_irregular_authorized_campaign_results_2d,
+        )
+
+        try:
+            verify_irregular_authorized_campaign_results_2d(
+                authorization=production_access,
+                repository_root=Path(__file__).resolve().parents[1],
+                campaign_outdir=outdir,
+            )
+        except IrregularGate2DAuthorizationError as exc:
+            raise ExternalPostprocessError(
+                f"Campaña irregular 2D incompleta o inválida: {exc}"
+            ) from exc
     if any(row["status"] != "ok" for row in rows):
         raise ExternalPostprocessError("Uno o más casos fallaron; revise campaign_summary.csv")
     return 0
@@ -1654,7 +2105,10 @@ def build_parser() -> argparse.ArgumentParser:
     generate.add_argument(
         "--authorization",
         type=Path,
-        help="Autorización atómica de Puerta E (obligatoria para campaña/resume pybullet_sqp_exact)",
+        help=(
+            "Autorización atómica obligatoria para campañas productivas "
+            "pybullet_sqp_exact o irregular_slot_2d"
+        ),
     )
     generate.add_argument("--case", action="append", help="Limitar a un case_id; se puede repetir")
     generate.add_argument("--limit", type=int, help="Generar solo los primeros N casos seleccionados")

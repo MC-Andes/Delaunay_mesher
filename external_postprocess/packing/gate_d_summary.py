@@ -186,6 +186,9 @@ def _algorithm_signature(report: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "settings": report.get("settings"),
         "maximum_alternating_cycles": report.get("maximum_alternating_cycles"),
+        "terminal_scale_policy": report.get("terminal_scale_policy"),
+        "full_scale_solver_attempted": report.get("full_scale_solver_attempted"),
+        "sqp_worker_executed": report.get("sqp_worker_executed"),
     }
 
 

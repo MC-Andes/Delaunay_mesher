@@ -71,6 +71,9 @@ def _sqp_report(case_id: str, *, uniform_scale: float = 1.0) -> dict[str, Any]:
     report = {
         "case_id": case_id,
         "success": True,
+        "terminal_scale_policy": "full_scale_first",
+        "full_scale_solver_attempted": True,
+        "sqp_worker_executed": True,
         "campaign_execution_allowed": False,
         "settings": {"max_iterations": 60, "handoff_contact_count": 16},
         "maximum_alternating_cycles": 10,
@@ -80,11 +83,16 @@ def _sqp_report(case_id: str, *, uniform_scale: float = 1.0) -> dict[str, Any]:
             "rigid_shapes_preserved": True,
         },
         "full_validation": _full_validation(),
-        "sqp": {"success": True, "final_metrics": _zero_metrics()},
+        "sqp": {
+            "success": True,
+            "solver_reports": [{"solver_version": "mock"}],
+            "final_metrics": _zero_metrics(),
+        },
         "exact_handoff": None,
         "post_exact_sqp": None,
         "final_exact": None,
         "continuation_stages": [],
+        "uniform_scale_relaxation_attempts": [],
     }
     if uniform_scale != 1.0:
         report["final_uniform_scale"] = uniform_scale
@@ -96,12 +104,20 @@ def _sqp_report(case_id: str, *, uniform_scale: float = 1.0) -> dict[str, Any]:
             }
         )
         report["uniform_scale_relaxation"] = {
+            "attempted": True,
             "success": True,
             "uniform_scale": uniform_scale,
             "final_metrics": _zero_metrics(),
             "independent_validation": {"valid": True},
             "uniform_scale_audit": {"valid": True},
         }
+        report["uniform_scale_relaxation_attempts"] = [
+            {
+                "attempt_order": "after_full_scale_solver_exhaustion",
+                "accepted": True,
+                "evidence": report["uniform_scale_relaxation"],
+            }
+        ]
     return report
 
 
@@ -176,6 +192,16 @@ def _comparison_payload(sqp_directory: Path, sqp: dict[str, Any]) -> dict[str, A
             "match": True,
         },
     }
+
+
+def test_algorithm_signature_includes_scale_order_and_solver_provenance() -> None:
+    signature = gate_d_summary._algorithm_signature(
+        _sqp_report(GATE_D_CASES[0])
+    )
+
+    assert signature["terminal_scale_policy"] == "full_scale_first"
+    assert signature["full_scale_solver_attempted"] is True
+    assert signature["sqp_worker_executed"] is True
 
 
 def _build_evidence(

@@ -336,6 +336,22 @@ def test_common_research_guard_rejects_official_descendants_and_symlink(
         assert_outside_official_campaign(
             alias / "nested", repository_root=repository
         )
+    irregular = repository / "output/external_campaign_irregular_3d_w100"
+    with pytest.raises(CampaignProtectionError, match="official campaign"):
+        assert_outside_official_campaign(
+            irregular / "cases/CA4_A3_G4_R03/research",
+            repository_root=repository,
+        )
+    for protected_campaign in (
+        "external_campaign_3d_w100_randomized_v2",
+        "external_campaign_3d_w100_randomized_v3_irregular",
+        "external_campaign_2d_randomized_v3_irregular",
+    ):
+        with pytest.raises(CampaignProtectionError, match="official campaign"):
+            assert_outside_official_campaign(
+                repository / "output" / protected_campaign / "sentinel",
+                repository_root=repository,
+            )
     safe = repository / "output/packing_research/gate_b/case"
     assert assert_outside_official_campaign(
         safe, repository_root=repository

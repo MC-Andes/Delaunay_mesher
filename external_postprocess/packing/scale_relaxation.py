@@ -200,6 +200,148 @@ def audit_uniform_scale(
     }
 
 
+def audit_uniform_similarity_after_solver(
+    source: Sequence[PlacedParticle],
+    solved: Sequence[PlacedParticle],
+    *,
+    expected_scale: float = RELAXED_UNIFORM_SCALE,
+) -> dict[str, Any]:
+    """Audita semejanza uniforme permitiendo nuevas poses rígidas.
+
+    A diferencia de :func:`audit_uniform_scale`, esta comprobación se aplica
+    después de un solver: centros y orientaciones pueden cambiar, pero no la
+    identidad, topología, escala ni las distancias internas de cada partícula.
+    """
+
+    factor = _validated_scale(expected_scale)
+    if len(source) != len(solved):
+        return {
+            "valid": False,
+            "audit_type": "uniform_similarity_after_solver",
+            "expected_scale": factor,
+            "particle_count": len(solved),
+            "expected_particle_count": len(source),
+            "invalid_indices": list(range(max(len(source), len(solved)))),
+            "reason": "particle_count_mismatch",
+        }
+
+    invalid: list[int] = []
+    invalid_reasons: dict[str, list[str]] = {}
+    maximum_gram_error = 0.0
+    maximum_metadata_error = 0.0
+    for index, (before, after) in enumerate(zip(source, solved)):
+        reasons: list[str] = []
+        before_vertices = np.asarray(before.vertices, dtype=float)
+        after_vertices = np.asarray(after.vertices, dtype=float)
+        before_center = np.asarray(before.center, dtype=float)
+        after_center = np.asarray(after.center, dtype=float)
+        after_orientation = np.asarray(after.orientation, dtype=float)
+        if (
+            before_vertices.shape != after_vertices.shape
+            or before_center.shape != after_center.shape
+        ):
+            reasons.append("vertex_or_center_shape")
+        elif not all(
+            np.all(np.isfinite(value))
+            for value in (
+                before_vertices,
+                after_vertices,
+                before_center,
+                after_center,
+                after_orientation,
+            )
+        ):
+            reasons.append("non_finite_geometry")
+        else:
+            dimension = int(before_vertices.shape[1])
+            before_local = before_vertices - np.mean(before_vertices, axis=0)
+            after_local = after_vertices - np.mean(after_vertices, axis=0)
+            expected_gram = factor**2 * (before_local @ before_local.T)
+            actual_gram = after_local @ after_local.T
+            gram_error = float(np.max(np.abs(actual_gram - expected_gram), initial=0.0))
+            maximum_gram_error = max(maximum_gram_error, gram_error)
+            length_scale = max(1.0, float(before.diameter))
+            if not np.allclose(
+                actual_gram,
+                expected_gram,
+                rtol=2.0e-10,
+                atol=2.0e-10 * length_scale**2,
+            ):
+                reasons.append("shape_or_scale")
+            if dimension == 3 and (
+                after_orientation.shape != (3, 3)
+                or not np.allclose(
+                    after_orientation.T @ after_orientation,
+                    np.eye(3),
+                    rtol=1.0e-10,
+                    atol=1.0e-10,
+                )
+                or not np.isclose(
+                    np.linalg.det(after_orientation),
+                    1.0,
+                    rtol=1.0e-10,
+                    atol=1.0e-10,
+                )
+            ):
+                reasons.append("invalid_orientation")
+            elif dimension == 2 and after_orientation.shape != ():
+                reasons.append("invalid_orientation")
+
+            measure_factor = factor**dimension
+            for field, expected_factor in (
+                ("diameter", factor),
+                ("target_measure", measure_factor),
+                ("measure", measure_factor),
+            ):
+                before_value = float(getattr(before, field))
+                after_value = float(getattr(after, field))
+                expected_value = before_value * expected_factor
+                error = abs(after_value - expected_value)
+                maximum_metadata_error = max(maximum_metadata_error, error)
+                if not math.isfinite(after_value) or not math.isclose(
+                    after_value,
+                    expected_value,
+                    rel_tol=2.0e-12,
+                    abs_tol=2.0e-12 * max(1.0, abs(before_value)),
+                ):
+                    reasons.append(field)
+
+        static_fields_match = all(
+            getattr(before, name) == getattr(after, name)
+            for name in (
+                "particle_id",
+                "class_id",
+                "size_bin",
+                "elongated",
+                "target_aspect_ratio",
+                "aspect_ratio",
+            )
+        )
+        if not static_fields_match:
+            reasons.append("identity_or_classification")
+        if tuple(tuple(face) for face in before.facets) != tuple(
+            tuple(face) for face in after.facets
+        ):
+            reasons.append("facets")
+        if reasons:
+            invalid.append(index)
+            invalid_reasons[str(index)] = sorted(set(reasons))
+
+    return {
+        "valid": not invalid,
+        "audit_type": "uniform_similarity_after_solver",
+        "expected_scale": factor,
+        "expected_measure_scale": factor ** (int(source[0].dimension) if source else 3),
+        "particle_count": len(solved),
+        "expected_particle_count": len(source),
+        "invalid_indices": invalid,
+        "invalid_reasons": invalid_reasons,
+        "maximum_centered_gram_error": maximum_gram_error,
+        "maximum_metadata_error": maximum_metadata_error,
+        "poses_may_change": True,
+    }
+
+
 def relax_uniform_scale(
     particles: Sequence[PlacedParticle],
     lower: np.ndarray,
@@ -269,6 +411,7 @@ __all__ = [
     "RELAXED_UNIFORM_SCALE",
     "UniformScaleRelaxationResult",
     "audit_uniform_scale",
+    "audit_uniform_similarity_after_solver",
     "relax_uniform_scale",
     "scale_particles_uniformly",
 ]

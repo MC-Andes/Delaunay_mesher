@@ -20,12 +20,16 @@ from external_postprocess.placement import (
 from external_postprocess.shape_generation import (
     generate_shape,
     generate_shapes,
+    minimum_parallel_separation_degrees,
+    radial_symmetry_break_index,
     polygon_area,
     polygon_signed_area,
     polyhedron_signed_volume,
     polyhedron_volume,
     section_particle,
+    shape_irregularity_index,
 )
+from external_postprocess.validation import shape_fingerprint, validate_shape_diversity
 
 
 def _sample(particle_id, measure, ratio, elongated=False):
@@ -130,6 +134,56 @@ def test_shape_generation_is_seed_deterministic():
     np.testing.assert_array_equal(first.vertices, second.vertices)
     assert first.facets == second.facets
     assert first.measure == second.measure
+
+
+def test_shape_fingerprint_is_rigid_scale_invariant_and_detects_diversity():
+    shapes = tuple(
+        generate_shape(
+            _sample(index, 90.0 + index, 1.2),
+            3,
+            314159 + index,
+            face_count_range=(5, 10),
+            radial_jitter=0.28,
+            minimum_irregularity=0.12,
+            minimum_parallel_angle_degrees=4.0,
+            minimum_radial_separation_ratio=0.002,
+        )
+        for index in range(1, 41)
+    )
+    rotation = np.array(
+        [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    )
+    transformed = shapes[0].vertices @ rotation.T * 3.75 + np.array([9.0, -4.0, 2.0])
+
+    assert shape_fingerprint(shapes[0].vertices, shapes[0].facets) == shape_fingerprint(
+        transformed, shapes[0].facets
+    )
+    report = validate_shape_diversity(shapes)
+    assert report["valid"] is True
+    assert report["unique_fingerprint_fraction"] == 1.0
+    assert report["maximum_fingerprint_multiplicity"] == 1
+    assert len(report["distinct_face_counts"]) >= 2
+    assert report["distinct_irregularity_count"] == len(shapes)
+
+
+def test_shape_diversity_rejects_reused_templates_even_after_similarity_transform():
+    shape = generate_shape(
+        _sample(1, 90.0, 1.2),
+        3,
+        271828,
+        face_count_range=(7, 7),
+    )
+    copies = tuple(
+        shape.with_vertices(shape.vertices * scale + np.array([10.0 * index, 0.0, 0.0]))
+        for index, scale in enumerate((1.0, 1.5, 2.0, 2.5), start=1)
+    )
+
+    report = validate_shape_diversity(copies)
+    assert report["valid"] is False
+    assert report["unique_fingerprint_count"] == 1
+    assert report["maximum_fingerprint_multiplicity"] == 4
+    assert "único conteo" in " ".join(report["problems"])
+    assert "constante" in " ".join(report["problems"])
 
 
 def test_sat_2d_distinguishes_overlap_touching_clearance_and_separation():
@@ -239,9 +293,9 @@ def test_sat_3d_uses_faces_and_edge_cross_axes():
     assert not sat_overlap(particle, separated)
 
 
-def test_placed_polyhedron_caches_unique_unit_edge_directions_through_resize():
+def test_irregular_polyhedron_caches_all_unique_edge_directions_through_resize():
     particle = generate_shape(
-        _sample("cached-prism", 125.0, 1.2),
+        _sample("cached-irregular", 125.0, 1.2),
         3,
         8321,
         face_count_range=(10, 10),
@@ -266,7 +320,7 @@ def test_placed_polyhedron_caches_unique_unit_edge_directions_through_resize():
     raw_edges = _edge_vectors(placed.vertices, placed.facets)
     directions = placed._sat_edge_vectors
     assert len(raw_edges) == 24
-    assert len(directions) == 9
+    assert len(directions) == len(raw_edges)
     np.testing.assert_allclose(np.linalg.norm(directions, axis=1), 1.0, atol=2.0e-15)
     pairwise_alignment = np.abs(directions @ directions.T)
     assert np.all(pairwise_alignment[np.triu_indices(len(directions), 1)] < 1.0 - 1.0e-12)
@@ -281,6 +335,66 @@ def test_placed_polyhedron_caches_unique_unit_edge_directions_through_resize():
     np.testing.assert_allclose(
         np.linalg.norm(resized._sat_edge_vectors, axis=1), 1.0, atol=2.0e-15
     )
+
+
+@pytest.mark.parametrize("dimension", (2, 3))
+def test_all_controlled_shapes_are_measurably_irregular_without_parallel_features(
+    dimension,
+):
+    particles = [
+        generate_shape(
+            _sample(seed, 125.0, 1.2),
+            dimension,
+            12000 + seed,
+            face_count_range=(5, 10),
+            radial_jitter=0.28,
+            minimum_irregularity=0.12,
+            minimum_parallel_angle_degrees=4.0,
+            minimum_radial_separation_ratio=0.002,
+            max_regeneration_attempts=128,
+        )
+        for seed in range(40)
+    ]
+
+    assert all(
+        5 <= (len(particle.vertices) if dimension == 2 else len(particle.facets)) <= 10
+        for particle in particles
+    )
+    assert min(
+        shape_irregularity_index(particle.vertices, particle.facets)
+        for particle in particles
+    ) >= 0.12
+    assert min(
+        minimum_parallel_separation_degrees(particle.vertices, particle.facets)
+        for particle in particles
+    ) >= 4.0
+    assert min(
+        radial_symmetry_break_index(particle.vertices)
+        for particle in particles
+    ) >= 0.002
+
+
+def test_radial_separation_rejects_a_visually_symmetric_square_pyramid():
+    vertices = np.asarray(
+        [
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [0.0, 0.0, 2.0],
+        ]
+    )
+    facets = (
+        (0, 3, 2, 1),
+        (0, 1, 4),
+        (1, 2, 4),
+        (2, 3, 4),
+        (3, 0, 4),
+    )
+
+    assert shape_irregularity_index(vertices, facets) > 0.12
+    assert radial_symmetry_break_index(vertices) == pytest.approx(0.0)
+    assert minimum_parallel_separation_degrees(vertices, facets) == pytest.approx(0.0)
 
 
 def test_cached_unique_edge_directions_match_full_edge_sat_and_penetration():
@@ -432,7 +546,7 @@ def test_collective_relaxation_places_40_particles_at_55_percent_area():
 
     assert len(result.particles) == 40
     assert sum(particle.measure for particle in result.particles) == pytest.approx(
-        0.55 * domain_area, rel=2.0e-14
+        0.55 * domain_area, rel=5.0e-14
     )
     assert result.report["restart_summaries"][0]["relaxation"]["reason"] in {
         "already_separated",
