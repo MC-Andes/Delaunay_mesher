@@ -262,11 +262,13 @@ No sirve para la campaña histórica ni acepta selecciones parciales, `--limit`,
 `--overwrite` o una salida distinta. El inicializador de producción no destruye
 un estado que ya demuestra cero contactos y cero paredes. Ordena
 determinísticamente las AABB orientadas, abre capas globales disjuntas en Y y
-mantiene dentro de cada capa el espacio libre máximo en X-Z. Un agotamiento
-estructural de esa única pasada habilita exactamente una construcción MEB
-global; cualquier otro fallo termina el caso. No existe fallback de crecimiento
-SAT, guillotina o reinicio: el flujo no retorna al estado penetrado de ruido
-azul, no entra a PyBullet y no usa un cuboctaedro de emergencia.
+mantiene dentro de cada capa el espacio libre máximo en X-Z. Ante agotamiento
+estructural congela todas las capas inferiores, revierte la capa terminal,
+reconstruye exactamente el espacio libre restante y ejecuta una única
+continuación MEB para ese residual. Nunca reinicia MEB desde cero; cualquier
+otro fallo termina el caso. No existe fallback de crecimiento SAT, guillotina o
+barrido de parámetros: el flujo no retorna al estado penetrado de ruido azul,
+no entra a PyBullet y no usa un cuboctaedro de emergencia.
 Los poliedros 3D nuevos usan `compact_chamfered_cube`: siguen siendo convexos e
 irregulares, con 6–10 caras, pero la puerta limita la inflación OBB/volumen a
 media `1.55` y máximo `2.0`. El valor histórico `random_halfspaces` permanece

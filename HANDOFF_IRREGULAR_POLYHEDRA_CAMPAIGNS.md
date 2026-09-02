@@ -1,15 +1,14 @@
 # Relevo técnico: campañas emparejadas de poliedros irregulares 2D y 3D
 
-> **Actualización 2026-09-01:** las secciones históricas inferiores no autorizan
-> ejecuciones nuevas. El alcance vigente sigue siendo **144 casos: 72 2D + 72
-> 3D**, exclusivamente irregulares. La campaña 2D `/6` completó 72/72 válidos;
-> su resumen tiene SHA-256
-> `b4d56fa5fda95a81e227b7a41161be8e7f2b17769161e14e17c24b35338e1a6e`.
-> La campaña 3D `/6` completó 58 casos y se detuvo de forma segura en el caso 59,
-> `CA4_A1_G4_R02`; esa salida parcial permanece intacta en el snapshot remoto
-> `/home/useche/Delaunay_mesher_irregular_144_v7`. La referencia histórica v2
-> conserva inventario SHA-256
-> `25fb6d36c7ddbec186f6b733ceb9e5f25c82accedf704b9667f5aae124434e7b`.
+> **Actualización final 2026-09-01:** las secciones históricas inferiores no
+> autorizan ejecuciones nuevas. El alcance vigente de **144 casos: 72 2D + 72
+> 3D**, exclusivamente irregulares, quedó técnicamente completado en el snapshot
+> aislado `/home/useche/Delaunay_mesher_irregular_144_v9`, commit
+> `b6d37179c8ff839f17113600c078067132185e32`. Ambas campañas terminaron 72/72
+> válidas y el auditor emparejado informó `valid: true`. En los 72 casos 3D la
+> escala fue exactamente 1,0, SAT fue válido y las cuatro métricas terminales
+> fueron cero. El único criterio de cierre todavía externo al trabajo técnico es
+> la aprobación independiente del PR #5.
 >
 > **Cierre causal:** la irregularidad aumentó el volumen de las AABB orientadas,
 > pero el fallo extremo no era falta de volumen ni costo SAT. Tras capas quedaba
@@ -27,12 +26,21 @@
 > con escala 1,0, SAT exacto, cero contactos y tiempos de continuación de
 > 3,53–31,55 s. Matriz SHA-256
 > `f30d1f40f499aad0b48c6cbc9813bd2ff09bfb94c3f1d5e1e3c8d5815990996f`.
-> La puerta 3D ahora contiene nueve canarios y la 2D seis. Todo cambio `/7`
-> invalida las autorizaciones `/6`; deben crearse un snapshot remoto limpio,
-> repetir ambas puertas y ejecutar ambas campañas sin mezclar resultados.
+> La puerta 3D contiene nueve canarios y la 2D seis. Los cambios `/7`
+> invalidaron las autorizaciones `/6`; por eso v9 se creó como snapshot remoto
+> limpio y repitió ambas puertas y campañas sin mezclar resultados.
+>
+> Una caracterización estadística adicional encontró un límite distinto del
+> contrato del issue #4: aunque los artefactos geométricos son válidos, las
+> posiciones 3D de v9 no satisfacen en conjunto las puertas opcionales de
+> uniformidad espacial. El orden por tamaño y el crecimiento de capas desde un
+> extremo segregan tamaño y posición. No se relajaron esos umbrales y no se
+> incorporó el prototipo de estratificación por esquinas porque aún falla un
+> caso representativo y provoca una regresión de factibilidad. Véanse la sección
+> 10 y `docs/irregular_packing_complexity.md`.
 
 **Fecha de corte:** 2026-09-01, zona horaria America/Bogota
-**Estado del trabajo:** integración `/7` en verificación; campañas `/6` preservadas
+**Estado del trabajo:** cierre técnico `/7` verificado; pendiente aprobación independiente del PR #5
 **Repositorio local:** `/Users/nuseche/Desktop/Delaunay_mesher`  
 **Repositorio remoto aislado de ejecución:** `useche@100.94.81.38:/home/useche/Delaunay_mesher_irregular_dev`
 **Repositorio histórico que no debe tocarse:** `useche@100.94.81.38:/home/useche/Delaunay_mesher_3d_campaign`
@@ -552,4 +560,88 @@ El trabajo solo puede declararse terminado cuando se cumplan simultáneamente:
 - las campañas históricas y sus generadores validados no fueron dañados ni
   regenerados.
 
-Hasta entonces, el estado correcto es **trabajo en curso con Puerta A cerrada**.
+Las condiciones técnicas anteriores están cumplidas por v9. La aprobación
+independiente continúa pendiente y no puede ser suplida por el autor ni por un
+agente automatizado.
+
+## 10. Cierre técnico `/7` y frontera estadística identificada
+
+### 10.1 Evidencia final inmutable
+
+El snapshot `/home/useche/Delaunay_mesher_irregular_144_v9` ejecutó desde cero
+las puertas y las dos campañas sobre el commit
+`b6d37179c8ff839f17113600c078067132185e32`:
+
+| Evidencia | Resultado | SHA-256 |
+| --- | --- | --- |
+| Resumen 2D | 72/72 válidos, 0 fallidos | `b4d56fa5fda95a81e227b7a41161be8e7f2b17769161e14e17c24b35338e1a6e` |
+| Manifiesto 2D | íntegro | `610af7005f0d4f99decc62c864e1c67d7ff7e2a96f6e93d3cc58b65bd7c51283` |
+| Autorización 2D | válida | `ab5b097f69330b65f347d2d6124982678b2f2adcbb719f1146c9374f0a176fc8` |
+| Bundle 2D | ligado a autorización | `0f56cc203df279534f621cba6f9804cf594b519ee9f7354d9c5bad474a860189` |
+| Resumen 3D | 72/72 válidos, 0 fallidos | `7790a3159729dcd0bda6bab28ee68f0d9ee59d5a1c17114413535f8de2a9027a` |
+| Manifiesto 3D | íntegro | `04ab1fe2a4dbf019f8ac1eba42edc238870e2ed63bb531215c279261790b81de` |
+| Autorización 3D | válida | `9854338c1b757dcf2e8df25b74a1353d53cc32761f4db6a632f86dcd54d2d509` |
+| Bundle 3D | ligado a autorización | `55de876fdaaf96aaae760e75110a2961b040d6442bec8b312afe6cbc355db517` |
+| Auditoría emparejada | `valid: true`, 144 casos | `3bc4fae8c299a87e504e8082a2aca29144af5299daeeb718dcb74685beb3817a` |
+
+Los 72 casos 3D terminaron a escala 1,0, sin contactos de partícula o pared,
+sin penetración y con SAT e identidad válidos. Cuarenta y cinco casos terminaron
+directamente con capas; 27 usaron la única continuación terminal. En esos 27 se
+congelaron entre 184 y 1.358 partículas, se revirtieron entre 94 y 201 y el
+residual tuvo entre 317 y 862 partículas. La reconstrucción exacta, la
+preservación del prefijo y la poda de cajas fueron válidas en todos.
+
+La suite local final produjo `829 passed, 27 skipped`, cobertura `80,10 %`,
+Ruff y MkDocs estricto en verde. Las pruebas productivas Python 3.12 aprobaron
+9/9 casos en 561,28 s y los cuatro trabajos de CI del PR #5 están en verde.
+La referencia histórica v2 no fue modificada; su inventario conserva SHA-256
+`25fb6d36c7ddbec186f6b733ceb9e5f25c82accedf704b9667f5aae124434e7b`.
+
+### 10.2 Qué produjo realmente el aumento de dificultad
+
+La forma irregular sí eleva el costo local: aumenta la inflación entre volumen
+real y AABB orientada y añade normales de caras y ejes arista×arista a SAT. No
+obstante, el salto de segundos a agotamientos/horas fue una propiedad del flujo,
+no una explosión inevitable del problema físico. `/6` descartaba el prefijo de
+capas y reconstruía desde cero; el caso 59 perdió 1.559 posiciones válidas aun
+cuando quedaba 12,73 veces el volumen AABB mínimo pendiente. `/7` conserva el
+trabajo certificado, elimina únicamente la barrera de la capa terminal y
+reconstruye una vez el residual. Por eso los 27 casos antes agotados terminan en
+3,53–31,55 s de continuación sin tantear parámetros.
+
+### 10.3 Uniformidad espacial: diagnóstico, no corrección ficticia
+
+El modo `pair` de `scripts/characterize_irregular_campaign.py` produjo SHA-256
+`c43b62044fa1dc76341a102f721992f1b2d03822a0892ba2d289da8c5ac22e2b`.
+Los 72 artefactos 3D son geométricamente válidos, pero ninguno satisface todas
+las puertas estadísticas espaciales reconstruidas desde TXT. Los fallos por
+métrica fueron: eje tamaño–posición 70/72, radial 28/72, Cramér V 59/72,
+CV de grilla 21/72, centrado 63/72 y ocupación 0/72. La causa es determinista:
+el empaquetador ordena por lado mínimo/volumen y abre capas desde `Y=0`, lo que
+asocia tamaños y regiones.
+
+Se descartaron como solución general la permutación rígida de capas, particiones
+duras 2×4×2/octantes/columnas, reubicación AABB de partículas y selección
+estratificada de esquinas. La última pasó dos de tres casos representativos,
+pero dejó Cramér V en `0,23482 > 0,22` en el tercero y volvió infactible un test
+real previamente factible. Elegir otra esquina conserva el ajuste inmediato,
+pero cambia la fragmentación futura. La investigación se conserva fuera del
+producto en `/home/useche/delaunay_scratch/corner_stratification_v9/` y en
+`/home/useche/delaunay_scratch/spatial_layer_transform_20260901/`.
+
+Esta propiedad estadística no forma parte de los criterios del issue #4 ni de
+las autorizaciones oficiales. Si se incorpora en una campaña posterior, debe
+tratarse como un nuevo contrato multiobjetivo: distribución y factibilidad se
+deben optimizar conjuntamente, con regresiones exactas de empaque, sin relajar
+umbrales y sin alterar v9.
+
+### 10.4 Control científico respecto de v2
+
+La referencia v2 usa `master_seed=20260828`, mientras v9 usa `20260831`; por
+tanto, v9 cumple el emparejamiento 2D–3D solicitado, pero no es una comparación
+muestra-a-muestra contra v2. Una prueba en memoria confirmó que usar 20260828
+reproduce 72/72 semillas y poblaciones canónicas históricas y deja como únicas
+diferencias normalizadas `shape_generation` y `placement`. Convertirlo en nuevo
+contrato requiere corregir el comparador de manifiestos, regenerar ambas puertas
+y repetir las 144 campañas en una salida nueva. No se hizo dentro del issue #4
+porque invalidaría evidencia válida y ampliaría el alcance científico.

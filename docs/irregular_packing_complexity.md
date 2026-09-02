@@ -736,6 +736,34 @@ Antes de una nueva campaña corresponde:
 - abrir las campañas completas solo cuando las dos autorizaciones sigan siendo
   válidas en lectura.
 
+## Frontera adicional: factibilidad exacta frente a uniformidad espacial
+
+La campaña v9 cerró el contrato geométrico: 72/72 casos 3D a escala 1,0, SAT
+válido y cuatro métricas terminales iguales a cero. Una caracterización
+estadística posterior identificó una propiedad distinta. El orden descendente
+por tamaño y la apertura de capas desde `Y=0` asocian tamaño y posición; por eso
+los artefactos pueden ser geométricamente exactos y a la vez no aprobar las
+puertas opcionales de uniformidad espacial.
+
+El diagnóstico completo no fue un barrido de parámetros. Se aislaron cuatro
+familias estructurales: permutaciones rígidas de capas, particiones duras del
+dominio, reubicación en AABB libres y desempate estratificado entre esquinas
+geométricamente equivalentes. Las tres primeras pierden capacidad en casos
+densos. La cuarta pasó dos casos representativos, pero en un tercero dejó
+Cramér V en `0,23482 > 0,22`; además, hizo agotar MEB en rango 4 a un caso real
+pequeño que antes era factible. La equivalencia del score inmediato no implica
+equivalencia del espacio libre futuro.
+
+Por eso el prototipo no se integró y los umbrales no se relajaron. Una solución
+general necesita convertir distribución y factibilidad en un objetivo conjunto
+con invariantes de no regresión, no añadir otro tanteo posterior. La evidencia
+de transformación de capas se conserva en
+`/home/useche/delaunay_scratch/spatial_layer_transform_20260901/` (reporte
+SHA-256 `0ef875b0ffdb47add553a836ef5731fe4aaff15373f0ea801774398dd3cd951a`)
+y el desempate de esquinas en
+`/home/useche/delaunay_scratch/corner_stratification_v9/`. Ninguno modificó la
+campaña oficial ni el repositorio principal.
+
 ## Evidencia externa
 
 - [OSQP: documentación oficial](https://osqp.org/docs/) y
